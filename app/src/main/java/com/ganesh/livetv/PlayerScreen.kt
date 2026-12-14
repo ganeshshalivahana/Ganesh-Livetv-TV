@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -92,17 +94,6 @@ import kotlinx.coroutines.delay
 private const val DEFAULT_STREAM_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
 
-/**
- * HD-enhance chain: Lanczos upscale resampling (sharper than GPU bilinear
- * scaling) + mild contrast/brightness. Built-in effects only — no custom
- * shaders — and the player drops them automatically on any processing error.
- */
-private fun enhanceEffects(): List<Effect> = listOf(
-    LanczosResample.scaleToFit(2560, 1440),
-    Contrast(1.15f),
-    Brightness(0.02f),
-)
-
 @Composable
 fun PlayerScreen(
     channel: Channel,
@@ -113,20 +104,21 @@ fun PlayerScreen(
     enhanceEnabled: Boolean,
     onEnhanceChange: (Boolean) -> Unit,
     epgProgrammes: List<Programme> = emptyList(),
+    holder: LivePlayerHolder,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val view = LocalView.current
 
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val isPlaying = holder.isPlaying
+    val isBuffering = holder.isBuffering
+    val error = holder.error
     var controlsVisible by remember { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
-    var retryCount by remember { mutableIntStateOf(0) }
-    var behindLiveRetries by remember { mutableIntStateOf(0) }
-    var enhanceDropped by remember { mutableStateOf(false) }
+    var sleepMinutes by remember { mutableIntStateOf(0) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var audioOnly by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -137,7 +129,22 @@ fun PlayerScreen(
     val (nowProgramme, nextProgramme) = remember(channel.id, epgProgrammes, tickMs) {
         Epg.nowAndNext(epgProgrammes, tickMs)
     }
-    val enhanceState by androidx.compose.runtime.rememberUpdatedState(enhanceEnabled)
+    // Start/resume this channel in the shared holder (no-op if already playing it).
+    LaunchedEffect(channel.id) {
+        holder.play(channel)
+        controlsVisible = true
+    }
+    // Sleep timer: pause everything and leave the player when it fires.
+    LaunchedEffect(sleepMinutes) {
+        if (sleepMinutes > 0) {
+            delay(sleepMinutes * 60_000L)
+            holder.stop()
+            onBack()
+        }
+    }
+    LaunchedEffect(audioOnly) {
+        if (audioOnly) holder.clearVideoSurface()
+    }
 
     fun setFullscreen(value: Boolean) {
         isFullscreen = value
@@ -179,101 +186,6 @@ fun PlayerScreen(
         }
     }
 
-    // Reset per-channel UI state when the channel (or a retry) changes.
-    LaunchedEffect(channel.url, retryCount) {
-        isBuffering = true
-        error = null
-        isPlaying = false
-        controlsVisible = true
-    }
-    LaunchedEffect(channel.url) {
-        behindLiveRetries = 0
-        enhanceDropped = false
-    }
-
-    val player = remember(channel.url, channel.referrer, channel.userAgent, retryCount) {
-        val headers = mutableMapOf<String, String>()
-        channel.referrer?.let { headers["Referer"] = it }
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(channel.userAgent ?: DEFAULT_STREAM_UA)
-            .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-            .setAllowCrossProtocolRedirects(true)
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .setTrackSelector(
-                DefaultTrackSelector(context).apply {
-                    // Always prefer the highest-quality track the source offers
-                    // (up to 8K30 / 4K120) instead of capping at screen size.
-                    setParameters(
-                        buildUponParameters()
-                            .setMaxVideoSize(7680, 4320)
-                            .setMaxVideoFrameRate(120)
-                            .setForceHighestSupportedBitrate(true)
-                            .build(),
-                    )
-                },
-            )
-            .build()
-            .apply {
-                setHandleAudioBecomingNoisy(true)
-                addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) {
-                        isBuffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
-                        if (state == Player.STATE_READY) {
-                            isBuffering = false
-                            error = null
-                        }
-                    }
-
-                    override fun onIsPlayingChanged(playing: Boolean) {
-                        isPlaying = playing
-                    }
-
-                    override fun onPlayerError(playerError: PlaybackException) {
-                        // Self-healing: if the enhance effects ever fail on this
-                        // stream/device, drop them and recreate a plain player
-                        // instead of dead-ending on the error panel.
-                        val code = playerError.errorCode
-                        if (enhanceState && !enhanceDropped &&
-                            (code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
-                                code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
-                                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
-                        ) {
-                            enhanceDropped = true
-                            onEnhanceChange(false)
-                            retryCount++
-                            return
-                        }
-                        // Some live streams slide their DVR window past the playhead
-                        // (ERROR_CODE_BEHIND_LIVE_WINDOW). Recreating the player
-                        // re-joins at the live edge instead of dead-ending on the
-                        // error panel. Capped so a truly broken stream still errors.
-                        if (playerError.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
-                            behindLiveRetries < 3
-                        ) {
-                            behindLiveRetries++
-                            retryCount++
-                            return
-                        }
-                        isBuffering = false
-                        error = playerError.errorCodeName + ": " +
-                            (playerError.cause?.message ?: playerError.message ?: "Stream unavailable")
-                    }
-                })
-                if (enhanceEnabled) {
-                    runCatching { setVideoEffects(enhanceEffects()) }
-                }
-                setMediaItem(MediaItem.fromUri(channel.url))
-                prepare()
-                playWhenReady = true
-            }
-    }
-    DisposableEffect(player) {
-        onDispose { player.release() }
-    }
 
     val indexInQueue = remember(queue, channel) { queue.indexOfFirst { it.id == channel.id } }
     fun zap(delta: Int) {
@@ -291,21 +203,32 @@ fun PlayerScreen(
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f)
             }.background(Color.Black),
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            if (audioOnly) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ChannelLogoTile(channel, size = 72.dp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(channel.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Audio only", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                     }
-                },
-                // Re-bind on every recomposition: factory only runs once, so a
-                // channel zap (new ExoPlayer) must be attached here or the view
-                // keeps showing the previous channel's player.
-                update = { view -> view.player = player },
-                modifier = Modifier.fillMaxSize(),
-            )
+                }
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = holder.player
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        }
+                    },
+                    // Re-bind on every recomposition: factory only runs once, so a
+                    // channel zap (new ExoPlayer) must be attached here or the view
+                    // keeps showing the previous channel's player.
+                    update = { view -> view.player = holder.player },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             // Tap anywhere toggles chrome.
             Box(
@@ -392,7 +315,7 @@ fun PlayerScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                     CircleIconButton(onClick = {
-                        if (player.isPlaying) player.pause() else player.play()
+                        holder.togglePlay()
                     }) {
                         Icon(
                             if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -409,13 +332,40 @@ fun PlayerScreen(
                         val v = !enhanceEnabled
                         onEnhanceChange(v)
                         runCatching {
-                            player.setVideoEffects(if (v) enhanceEffects() else emptyList())
+                            holder.setEnhance(v)
                         }
                     }) {
                         Icon(
                             Icons.Filled.AutoFixHigh,
                             contentDescription = "HD enhance",
                             tint = if (enhanceEnabled) Accent else Color.White.copy(alpha = 0.6f),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { showSleepDialog = true }) {
+                        Icon(
+                            Icons.Filled.Bedtime,
+                            contentDescription = "Sleep timer",
+                            tint = if (sleepMinutes > 0) Accent else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { audioOnly = !audioOnly }) {
+                        Icon(
+                            Icons.Filled.MusicNote,
+                            contentDescription = "Audio only",
+                            tint = if (audioOnly) Accent else Color.White.copy(alpha = 0.6f),
+                        )
+                    }
+                    if (sleepMinutes > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "${sleepMinutes}m",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                     Spacer(Modifier.weight(1f))
@@ -462,7 +412,7 @@ fun PlayerScreen(
                         )
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { retryCount++ }) {
+                            Button(onClick = { holder.retry() }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Retry")
@@ -579,6 +529,39 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    if (showSleepDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("Sleep timer") },
+            text = {
+                Column {
+                    Text(
+                        "Stop playback automatically after:",
+                        color = TextMuted,
+                        fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    listOf(0 to "Off", 15 to "15 minutes", 30 to "30 minutes", 60 to "1 hour", 90 to "90 minutes")
+                        .forEach { (mins, label) ->
+                            TextButton(onClick = {
+                                sleepMinutes = mins
+                                showSleepDialog = false
+                            }) {
+                                Text(
+                                    if (sleepMinutes == mins) "● $label" else label,
+                                    color = if (sleepMinutes == mins) Accent else TextPrimary,
+                                )
+                            }
+                        }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSleepDialog = false }) { Text("Close") }
+            },
+        )
     }
 }
 

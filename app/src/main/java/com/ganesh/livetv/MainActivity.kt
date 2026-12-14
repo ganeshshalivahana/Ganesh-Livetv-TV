@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
@@ -51,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -135,6 +139,29 @@ private fun GaneshLiveTvApp(
     var recents by remember { mutableStateOf(store.recents()) }
     var enhanceEnabled by remember { mutableStateOf(store.enhanceEnabled()) }
     var epg by remember { mutableStateOf<Map<String, List<Programme>>>(emptyMap()) }
+    var healthyIds by remember { mutableStateOf(store.healthyIds()) }
+    var brokenIds by remember { mutableStateOf(store.brokenIds()) }
+    var miniChannel by remember { mutableStateOf<Channel?>(null) }
+
+    // Shared player: survives guide<->player navigation so the mini-player works.
+    val holder = remember {
+        LivePlayerHolder(
+            context,
+            store,
+            onHealthy = {
+                healthyIds = store.healthyIds()
+                brokenIds = store.brokenIds()
+            },
+            onBroken = {
+                healthyIds = store.healthyIds()
+                brokenIds = store.brokenIds()
+            },
+            onEnhanceDropped = { enhanceEnabled = false },
+        )
+    }
+    DisposableEffect(holder) {
+        onDispose { holder.stop() }
+    }
 
     var query by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf(GROUP_ALL) }
@@ -267,6 +294,7 @@ private fun GaneshLiveTvApp(
     }
 
     fun play(channel: Channel, queue: List<Channel>) {
+        miniChannel = null
         playQueue = queue.ifEmpty { channels }
         playing = channel
         recents = store.pushRecent(channel.id)
@@ -309,7 +337,12 @@ private fun GaneshLiveTvApp(
             },
             onChannelChange = { play(it, playQueue) },
             epgProgrammes = epg[resolved.id].orEmpty(),
-            onBack = { playing = null },
+            holder = holder,
+            onBack = {
+                // Back from player keeps playback going in the mini-player bar.
+                miniChannel = resolved
+                playing = null
+            },
         )
         return
     }
@@ -493,10 +526,64 @@ private fun GaneshLiveTvApp(
                                 channel = channel,
                                 isFavorite = channel.id in favorites,
                                 programmes = epg[channel.id].orEmpty(),
+                                healthy = channel.id in healthyIds,
+                                broken = channel.id in brokenIds,
                                 onToggleFavorite = { toggleFavorite(channel) },
                                 onClick = { play(channel, displayed) },
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Mini-player bar: playback continues while browsing the guide.
+        val mini = miniChannel
+        if (mini != null && holder.channel?.id == mini.id) {
+            val miniNow = Epg.nowAndNext(epg[mini.id].orEmpty(), System.currentTimeMillis()).first
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SurfaceCard,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .clickable { playing = mini },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChannelLogoTile(mini, size = 44.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            mini.name,
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            miniNow?.title ?: mini.group,
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { holder.togglePlay() }) {
+                        Icon(
+                            if (holder.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = "Play or pause",
+                            tint = Accent,
+                        )
+                    }
+                    IconButton(onClick = {
+                        holder.stop()
+                        miniChannel = null
+                    }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Stop", tint = TextMuted)
                     }
                 }
             }
@@ -581,6 +668,8 @@ private fun ChannelCard(
     channel: Channel,
     isFavorite: Boolean,
     programmes: List<Programme> = emptyList(),
+    healthy: Boolean = false,
+    broken: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -627,6 +716,14 @@ private fun ChannelCard(
                         contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
                         tint = if (isFavorite) Accent else Color.White,
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (healthy || broken) {
+                    Box(
+                        Modifier.align(Alignment.TopStart).padding(14.dp).size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (healthy) Color(0xFF3ECF8E) else AccentRed)
+                            .border(2.dp, Color.White, CircleShape),
                     )
                 }
             }
