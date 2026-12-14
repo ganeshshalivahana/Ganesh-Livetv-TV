@@ -447,6 +447,98 @@ private fun GaneshLiveTvApp(
     }
 
     val reminderKeysNow = remember(remindersTick) { store.reminders() }
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            title = { Text("Theme accent") },
+            text = {
+                Column {
+                    AccentPacks.forEach { (name, color) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    Accent = color
+                                    accentName = name
+                                    store.setAccentName(name)
+                                    showThemeDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(22.dp).clip(CircleShape).background(color),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                name,
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (accentName == name) {
+                                Text("✓", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showThemeDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showUrlDialog) {
+        var urlText by remember { mutableStateOf("") }
+        val urlFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(showUrlDialog) {
+            if (showUrlDialog && isTv) {
+                delay(200)
+                try {
+                    urlFocusRequester.requestFocus()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showUrlDialog = false },
+            title = { Text("Load playlist from URL") },
+            text = {
+                Column {
+                    Text("Paste a direct .m3u / .m3u8 link. It replaces the current playlist (saved on this device).", color = TextMuted, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = urlText,
+                        onValueChange = { urlText = it },
+                        placeholder = { Text("https://example.com/playlist.m3u") },
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth().focusRequester(urlFocusRequester),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val raw = urlText.trim()
+                        showUrlDialog = false
+                        if (raw.isBlank()) return@TextButton
+                        val uri = Uri.parse(raw)
+                        if (uri.scheme != "http" && uri.scheme != "https") {
+                            toast("Enter an http(s) URL.")
+                            return@TextButton
+                        }
+                        scope.launch { loadFromUri(uri) }
+                    },
+                ) { Text("Load") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     val currentPlaying = playing
     if (currentPlaying != null) {
         // If the playlist changed under the player, fall back to the same-id channel.
@@ -643,88 +735,6 @@ private fun GaneshLiveTvApp(
             }
         }
     }
-    }
-
-    if (showThemeDialog) {
-        AlertDialog(
-            onDismissRequest = { showThemeDialog = false },
-            title = { Text("Theme accent") },
-            text = {
-                Column {
-                    AccentPacks.forEach { (name, color) ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    Accent = color
-                                    accentName = name
-                                    store.setAccentName(name)
-                                    showThemeDialog = false
-                                }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier.size(22.dp).clip(CircleShape).background(color),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                name,
-                                color = TextPrimary,
-                                fontSize = 15.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (accentName == name) {
-                                Text("✓", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showThemeDialog = false }) { Text("Close") }
-            },
-        )
-    }
-
-    if (showUrlDialog) {
-        var urlText by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showUrlDialog = false },
-            title = { Text("Load playlist from URL") },
-            text = {
-                Column {
-                    Text("Paste a direct .m3u / .m3u8 link. It replaces the current playlist (saved on this device).", color = TextMuted, fontSize = 14.sp)
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = urlText,
-                        onValueChange = { urlText = it },
-                        placeholder = { Text("https://example.com/playlist.m3u") },
-                        singleLine = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val raw = urlText.trim()
-                        showUrlDialog = false
-                        if (raw.isBlank()) return@TextButton
-                        val uri = Uri.parse(raw)
-                        if (uri.scheme != "http" && uri.scheme != "https") {
-                            toast("Enter an http(s) URL.")
-                            return@TextButton
-                        }
-                        scope.launch { loadFromUri(uri) }
-                    },
-                ) { Text("Load") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") }
-            },
-        )
     }
 }
 
