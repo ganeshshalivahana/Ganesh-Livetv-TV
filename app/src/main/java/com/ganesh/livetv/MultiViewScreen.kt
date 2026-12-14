@@ -1,4 +1,8 @@
+@file:OptIn(markerClass = [UnstableApi::class])
+@file:SuppressLint("UnsafeOptInUsageError")
 package com.ganesh.livetv
+import android.annotation.SuppressLint
+import androidx.media3.common.util.UnstableApi
 
 import android.content.Context
 import androidx.activity.compose.BackHandler

@@ -11,7 +11,10 @@ android {
 
     defaultConfig {
         applicationId = "com.ganesh.livetv"
-        minSdk = 29
+        // Android 8.0+ covers virtually all TV boxes/TVs in the field
+        // (Android 10 box here, plus older Android 8/9 panels). All newer
+        // APIs used by the app are version-guarded.
+        minSdk = 26
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"

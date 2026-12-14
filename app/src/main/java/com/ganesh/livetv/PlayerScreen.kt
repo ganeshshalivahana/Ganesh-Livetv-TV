@@ -1,4 +1,8 @@
+@file:OptIn(markerClass = [UnstableApi::class])
+@file:SuppressLint("UnsafeOptInUsageError")
 package com.ganesh.livetv
+import android.annotation.SuppressLint
+import androidx.media3.common.util.UnstableApi
 
 import android.app.PictureInPictureParams
 import android.content.Intent
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -343,6 +348,11 @@ fun PlayerScreen(
                         if (digit != null) {
                             if (numberBuffer.length < 3) numberBuffer += digit
                             true
+                        } else if (event.key == androidx.compose.ui.input.key.Key.ChannelUp) {
+                            // Remote CH± keys zap anywhere (even with controls up).
+                            zap(-1); true
+                        } else if (event.key == androidx.compose.ui.input.key.Key.ChannelDown) {
+                            zap(1); true
                         } else if (!controlsVisible) {
                             when (event.key) {
                                 androidx.compose.ui.input.key.Key.DirectionDown -> {
@@ -483,7 +493,11 @@ fun PlayerScreen(
                 }
 
                 Row(
+                    // Horizontally scrollable so every button stays reachable
+                    // on narrow screens (phones in portrait/landscape);
+                    // focus brings off-screen buttons into view on TV.
                     modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -611,7 +625,7 @@ fun PlayerScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(16.dp))
                     if (channel.quality.isNotBlank()) {
                         Text(
                             channel.quality,
@@ -634,7 +648,12 @@ fun PlayerScreen(
                 }
                 Column(
                     Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 16.dp)
-                        .width(if (isTv) 384.dp else 320.dp)
+                        .width(
+                            minOf(
+                                if (isTv) 384.dp else 320.dp,
+                                (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp * 0.45f),
+                            ),
+                        )
                         .fillMaxHeight(0.92f)
                         .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
                         .padding(horizontal = 16.dp, vertical = 14.dp),

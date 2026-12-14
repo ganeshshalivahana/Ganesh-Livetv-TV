@@ -1,4 +1,8 @@
+@file:OptIn(markerClass = [UnstableApi::class])
+@file:SuppressLint("UnsafeOptInUsageError")
 package com.ganesh.livetv
+import android.annotation.SuppressLint
+import androidx.media3.common.util.UnstableApi
 
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -53,7 +57,11 @@ private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
 /**
  * HD-enhance chain. TV boxes get contrast/brightness only (Lanczos resample
  * is too heavy for weak TV GPUs); phones get Lanczos upscale + contrast.
+ * Contrast 1.15 intentionally exceeds the annotated 0..1 range for a
+ * stronger effect (verified working on device; self-healing drops the
+ * chain entirely if a device ever rejects it).
  */
+@android.annotation.SuppressLint("Range")
 fun enhanceEffects(isTv: Boolean = false): List<Effect> =
     if (isTv) {
         listOf(Contrast(1.15f), Brightness(0.02f))

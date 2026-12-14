@@ -1,4 +1,8 @@
+@file:OptIn(markerClass = [UnstableApi::class])
+@file:SuppressLint("UnsafeOptInUsageError")
 package com.ganesh.livetv
+import android.annotation.SuppressLint
+import androidx.media3.common.util.UnstableApi
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -170,11 +174,22 @@ fun SplitBrowseHome(
                         Modifier.onKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown) {
                                 val digit = digitForKey(event.key)
-                                if (digit != null) {
-                                    if (numberBuffer.length < 3) numberBuffer += digit
-                                    true
-                                } else {
-                                    false
+                                when {
+                                    digit != null -> {
+                                        if (numberBuffer.length < 3) numberBuffer += digit
+                                        true
+                                    }
+                                    // Remote Guide button opens the TV Guide.
+                                    event.key == Key.Guide -> {
+                                        onOpenGuide()
+                                        true
+                                    }
+                                    // Remote Menu button opens Settings.
+                                    event.key == Key.Menu -> {
+                                        onOpenSettings()
+                                        true
+                                    }
+                                    else -> false
                                 }
                             } else {
                                 false
@@ -208,7 +223,7 @@ fun SplitBrowseHome(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
-                    Text(subtitle, color = TextMuted, fontSize = if (isTv) 14.sp else 12.sp, maxLines = 1)
+                    Text(subtitle, color = TextMuted, fontSize = if (isTv) 14.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 headerActions()
                 GlassCircleButton(onClick = onOpenTheme, size = if (isTv) 50.dp else 44.dp) {

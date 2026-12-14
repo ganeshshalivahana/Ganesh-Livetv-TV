@@ -440,8 +440,9 @@ private fun GuideGrid(
         cal.timeInMillis
     }
     val hours = 8
-    val leftW = 190.dp
-    val hourW = 172.dp
+    val screenDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val leftW = if (screenDp < 700) 150.dp else 190.dp
+    val hourW = if (screenDp < 700) 140.dp else 172.dp
     val hScroll = androidx.compose.foundation.rememberScrollState()
 
     Column(modifier.padding(horizontal = 16.dp)) {

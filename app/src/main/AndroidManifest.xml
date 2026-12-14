@@ -63,7 +63,6 @@
                 <data android:scheme="file" />
                 <data android:scheme="http" />
                 <data android:scheme="https" />
-                <data android:mimeType="application/x-mpegURL" />
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="audio/mpegurl" />
                 <data android:mimeType="audio/x-mpegurl" />
@@ -73,7 +72,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="content" />
+                <data android:scheme="content" android:host="*" />
                 <data android:scheme="file" />
                 <data android:pathPattern=".*\\.m3u" android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.m3u8" android:mimeType="*/*" />
