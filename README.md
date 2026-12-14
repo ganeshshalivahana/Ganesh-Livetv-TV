@@ -88,6 +88,24 @@ IPTV Cat, YuppTV smil patterns, JioStar CloudFront hosts, pirate panels
 API flow (platform token works via launchapi, but playback is
 subscription-gated: `3804 Subscription or purchase couldn't be found`).
 
+## Round 3 — Gemini family + more Telugu (2026-12-14)
+
+- **Sun Gemini TV** was already in the playlist (ridsys) — segment-verified
+  and confirmed playing on-device (Sun logo + live ad/program).
+- **Sun Gemini Movies / Comedy / Life / Music have no public stream
+  anywhere**: iptv-org lists zero feeds for them (relaunched Mar 2026
+  under the Sun prefix), PublicIPTV says "no available streams", YuppTV /
+  smartplaytv / ridsys / SunNXT `livestream4` guesses all 404/timeout.
+  SunNXT itself is login + DRM gated. Not added as dead entries.
+- **Added 20 segment-verified Telugu channels** (iptv-org tel list):
+  9 Plus News, 99TV, Anjali TV, Bhakthi TV, BRK News, Calvary TV,
+  DD Sports HD, Divyavani TV, ETV Andhra Pradesh, ETV Beats, ETV Josh,
+  ETV Life, ETV News, ETV Telangana, Hindu Dharmam, Mango Mobile TV,
+  Metro TV, Mojo TV, Studio Yuva, YuppTV Veda. Playlist now 118 channels.
+  (BIG TV excluded — 404.)
+- Studio One + tango source confirmed playing on-device; ETV News
+  confirmed playing on-device.
+
 ## Notes / limits
 
 - Stream availability is whatever the playlist points at — dead or
