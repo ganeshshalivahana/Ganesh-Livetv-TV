@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IPTV playlists legitimately contain http:// streams (the bundled one has
+     several) and the user can import any playlist/URL, so cleartext is
+     permitted for stream fetches. No credentials are ever sent by this app. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

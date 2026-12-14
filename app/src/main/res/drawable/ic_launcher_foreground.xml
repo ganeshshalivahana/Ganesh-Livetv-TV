@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rounded TV screen with a play triangle and antenna. Drawn on a 108dp
+     adaptive-icon canvas; keep the glyph inside the central 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- antenna -->
+    <path
+        android:pathData="M54,34 L40,20 M54,34 L68,20"
+        android:strokeColor="#E8B34B"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M36,24 m-3,0 a3,3 0 1,1 6,0 a3,3 0 1,1 -6,0"
+        android:fillColor="#E8B34B" />
+    <path
+        android:pathData="M72,24 m-3,0 a3,3 0 1,1 6,0 a3,3 0 1,1 -6,0"
+        android:fillColor="#E8B34B" />
+    <!-- screen -->
+    <path
+        android:pathData="M28,36 h52 a6,6 0 0,1 6,6 v36 a6,6 0 0,1 -6,6 h-52 a6,6 0 0,1 -6,-6 v-36 a6,6 0 0,1 6,-6 z"
+        android:fillColor="#D43D2F" />
+    <!-- play triangle -->
+    <path
+        android:pathData="M48,48 L68,60 L48,72 Z"
+        android:fillColor="#FFFFFF" />
+</vector>

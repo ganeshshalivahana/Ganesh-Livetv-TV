@@ -1,0 +1,76 @@
+# Ganesh Live TV — standalone IPTV player (Android)
+
+Package: `com.ganesh.livetv`  •  Project: `C:\src\GaneshLiveTV`
+Ready-to-install APK: `C:\src\Ganesh-Live-TV.apk` (debug-signed, also installed on the phone)
+
+Built from `telugu_playlist.m3u` (98 channels). The playlist ships in the APK
+at `assets/playlists/telugu_playlist.m3u`; swap that file and rebuild to ship
+a different built-in list.
+
+## Build & install
+
+```bat
+cd C:\src\GaneshLiveTV
+gradlew.bat testDebugUnitTest assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+Stack matches the other Ganesh* projects: AGP 9.5.3, Kotlin 2.2.10,
+Compose BOM 2026.02.01, Media3 1.8.0 (ExoPlayer HLS), minSdk 29 / targetSdk 36.
+
+## Features
+
+- **Channel guide:** 2-column grid with real logo artwork (loaded + cached
+  off-thread, initials fallback), group chips with counts (All / Favorites /
+  Recent / each `group-title`), live search by name or group, quality badge
+  parsed from the channel name (e.g. `1080p`).
+- **Playback:** ExoPlayer HLS with per-channel HTTP headers — `Referer` and
+  User-Agent from the playlist's `referrer=` attributes and
+  `#EXTVLCOPT:http-referrer=` / `http-user-agent=` lines (Times Now, Mirror
+  Now, ET Now in the bundled list need this). Cleartext `http://` streams are
+  allowed via `network_security_config` (6 of the bundled channels are http).
+- **Player chrome:** tap to show/hide (auto-hides after 3.5 s), prev/next
+  channel zap within the current list, play/pause, favorite, share link,
+  Picture-in-Picture, landscape fullscreen with hidden system bars,
+  keep-screen-on, buffering spinner, and an error panel with Retry / Next
+  for dead streams. Below the video is the full channel list with a NOW marker.
+- **Favorites & Recent** persist on-device (SharedPreferences), keyed by
+  `tvg-id`.
+- **Your own playlists:** **Open .m3u** (system file picker, ≤5 MB) or
+  **Add URL** (direct .m3u/.m3u8 link) replaces the built-in list and is saved
+  on-device (survives restarts); **Built-in** restores the shipped playlist.
+  Opening a `.m3u` file from a file manager with this app also works
+  (VIEW intent), as does opening a lone `.m3u8` stream URL (one-channel list).
+
+## Code map
+
+| File | What |
+|---|---|
+| `M3uParser.kt` | Dependency-free M3U parser (attrs, `#EXTVLCOPT`, quality/group cleanup) |
+| `MainActivity.kt` | Home/guide UI, playlist load/import (asset, file, URL, VIEW intent), search/groups |
+| `PlayerScreen.kt` | ExoPlayer screen: zap, chrome, fullscreen, PiP, error/retry |
+| `LogoLoader.kt` | Off-thread logo fetch + sampled decode + LruCache |
+| `Store.kt` | Favorites/recents persistence |
+| `app/src/test/.../M3uParserTest.kt` | 7 parser unit tests |
+
+## Verified on device (Motorola Edge 50 Fusion, 2026-12-14)
+
+- `testDebugUnitTest` (7/7) + `assembleDebug` green; APK asset contains all
+  98 `#EXTINF` entries.
+- Installed and launched: guide shows 98 channels / 13 groups with logos.
+- Played ETV Telugu (live program + watermark confirmed), zapped Next to
+  ETV Comedy (program **and** watermark changed — this caught and fixed an
+  `AndroidView` player-rebinding bug where zapping changed the label but not
+  the video). Recent chip populated after playback. No crashes in logcat.
+- Not tested on the Android TV boxes (`BC-313-2/16`): the UI is touch-first;
+  D-pad/leanback navigation would be a follow-up if you want it on those.
+
+## Notes / limits
+
+- Stream availability is whatever the playlist points at — dead or
+  geo-blocked channels show the error panel (Retry / Next) instead of a
+  black screen. No EPG data in the source playlist, so none is shown.
+- Debug-signed for sideloading (like the other single-purpose builds here);
+  add a release signing config before publishing anywhere.
+- Some bundled tokenized URLs (YuppTV `hdnts=…` links) expire eventually;
+  refresh `assets/playlists/telugu_playlist.m3u` and rebuild when they do.

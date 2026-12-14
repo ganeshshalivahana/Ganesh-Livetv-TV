@@ -1,0 +1,670 @@
+package com.ganesh.livetv
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+class MainActivity : ComponentActivity() {
+
+    private var externalPlaylistUri by mutableStateOf<Uri?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        externalPlaylistUri = intent?.data?.takeIf { isPlaylistIntent(intent) }
+        setContent {
+            GaneshLiveTvTheme {
+                GaneshLiveTvApp(
+                    externalPlaylistUri = externalPlaylistUri,
+                    onExternalPlaylistConsumed = { externalPlaylistUri = null },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isPlaylistIntent(intent)) {
+            externalPlaylistUri = intent.data
+        }
+    }
+
+    private fun isPlaylistIntent(intent: Intent): Boolean {
+        val data = intent.data ?: return false
+        val scheme = data.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            val path = data.path?.lowercase().orEmpty()
+            return path.endsWith(".m3u") || path.endsWith(".m3u8") || path.endsWith(".txt")
+        }
+        return scheme == "content" || scheme == "file"
+    }
+}
+
+private const val GROUP_ALL = "All"
+private const val GROUP_FAVORITES = "Favorites"
+private const val GROUP_RECENT = "Recent"
+private const val CUSTOM_PLAYLIST = "custom_playlist.m3u"
+private const val MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun GaneshLiveTvApp(
+    externalPlaylistUri: Uri?,
+    onExternalPlaylistConsumed: () -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember { Store(context) }
+    val scope = rememberCoroutineScope()
+
+    var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var isCustom by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(store.favorites()) }
+    var recents by remember { mutableStateOf(store.recents()) }
+
+    var query by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf(GROUP_ALL) }
+    var playing by remember { mutableStateOf<Channel?>(null) }
+    var playQueue by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var showUrlDialog by remember { mutableStateOf(false) }
+
+    fun toast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+
+    suspend fun adoptPlaylist(text: String, label: String, persist: Boolean) {
+        val parsed = M3uParser.parse(text)
+        if (parsed.isEmpty()) {
+            throw IllegalArgumentException("No channels found in that playlist.")
+        }
+        withContext(Dispatchers.IO) {
+            if (persist) {
+                File(context.filesDir, CUSTOM_PLAYLIST).writeText(text)
+            }
+        }
+        channels = parsed
+        isCustom = persist
+        loadError = null
+        if (selectedGroup != GROUP_ALL && parsed.none { it.group == selectedGroup }) {
+            selectedGroup = GROUP_ALL
+        }
+        toast("$label: ${parsed.size} channels loaded")
+    }
+
+    suspend fun loadBuiltIn() {
+        loading = true
+        try {
+            val custom = File(context.filesDir, CUSTOM_PLAYLIST)
+            val text = withContext(Dispatchers.IO) {
+                if (custom.isFile && custom.length() in 1..MAX_PLAYLIST_BYTES.toLong()) {
+                    custom.readText()
+                } else {
+                    context.assets.open("playlists/telugu_playlist.m3u").bufferedReader().readText()
+                }
+            }
+            val parsed = M3uParser.parse(text)
+            channels = parsed
+            isCustom = custom.isFile
+            loadError = if (parsed.isEmpty()) "The playlist contains no channels." else null
+        } catch (e: Exception) {
+            loadError = e.message ?: "Couldn't load the playlist."
+        } finally {
+            loading = false
+        }
+    }
+
+    suspend fun loadFromUri(uri: Uri) {
+        loading = true
+        try {
+            val text = withContext(Dispatchers.IO) {
+                val raw = if (uri.scheme == "http" || uri.scheme == "https") {
+                    fetchUrlText(uri.toString())
+                        ?: throw IllegalArgumentException("Couldn't download that playlist URL.")
+                } else {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_PLAYLIST_BYTES) {
+                                throw IllegalArgumentException("Playlist is larger than 5 MB.")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalArgumentException("Couldn't open that file.")
+                    bytes.toString(Charsets.UTF_8)
+                }
+                raw
+            }
+            // A single stream URL opened with the app becomes a one-channel playlist.
+            val parsed = M3uParser.parse(text)
+            if (parsed.isEmpty()) {
+                val looksLikeStream = uri.toString().contains(".m3u8", ignoreCase = true)
+                if (looksLikeStream) {
+                    val name = uri.lastPathSegment?.substringBeforeLast('.') ?: "Stream"
+                    channels = listOf(
+                        Channel(
+                            id = "ext-${uri.hashCode()}",
+                            name = name.replace('_', ' ').trim().ifBlank { "Stream" },
+                            logoUrl = null,
+                            group = "General",
+                            url = uri.toString(),
+                        ),
+                    )
+                    isCustom = false
+                    loadError = null
+                    return
+                }
+                throw IllegalArgumentException("No channels found in that playlist.")
+            }
+            adoptPlaylist(text, "Playlist", persist = true)
+        } catch (e: Exception) {
+            toast(e.message ?: "Couldn't load that playlist.")
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { loadBuiltIn() }
+
+    LaunchedEffect(externalPlaylistUri) {
+        val uri = externalPlaylistUri ?: return@LaunchedEffect
+        loadFromUri(uri)
+        onExternalPlaylistConsumed()
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch { loadFromUri(uri) }
+        }
+    }
+
+    fun play(channel: Channel, queue: List<Channel>) {
+        playQueue = queue.ifEmpty { channels }
+        playing = channel
+        recents = store.pushRecent(channel.id)
+    }
+
+    fun toggleFavorite(channel: Channel) {
+        favorites = store.setFavorite(channel.id, channel.id !in favorites)
+    }
+
+    val groups = remember(channels) { channels.map { it.group }.distinct() }
+    val groupCounts = remember(channels) { channels.groupingBy { it.group }.eachCount() }
+
+    val displayed = remember(channels, selectedGroup, query, favorites, recents) {
+        val byId = channels.associateBy { it.id }
+        val base = when (selectedGroup) {
+            GROUP_ALL -> channels
+            GROUP_FAVORITES -> channels.filter { it.id in favorites }
+            GROUP_RECENT -> recents.mapNotNull { byId[it] }
+            else -> channels.filter { it.group == selectedGroup }
+        }
+        val q = query.trim()
+        if (q.isEmpty()) base else base.filter {
+            it.name.contains(q, ignoreCase = true) || it.group.contains(q, ignoreCase = true)
+        }
+    }
+
+    val currentPlaying = playing
+    if (currentPlaying != null) {
+        // If the playlist changed under the player, fall back to the same-id channel.
+        val resolved = channels.firstOrNull { it.id == currentPlaying.id } ?: currentPlaying
+        PlayerScreen(
+            channel = resolved,
+            queue = playQueue.ifEmpty { listOf(resolved) },
+            isFavorite = resolved.id in favorites,
+            onToggleFavorite = { toggleFavorite(it) },
+            onChannelChange = { play(it, playQueue) },
+            onBack = { playing = null },
+        )
+        return
+    }
+
+    BackHandler(enabled = query.isNotEmpty()) { query = "" }
+
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF0D1320), Bg, Color(0xFF090D14))),
+        ),
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(44.dp))
+
+            // Header
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(AccentRed),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Ganesh Live TV", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (channels.isEmpty()) "Live channels" else
+                            "${channels.size} channels · ${groups.size} groups" +
+                                if (isCustom) " · your playlist" else " · built-in playlist",
+                        color = TextMuted, fontSize = 13.sp,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Search
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search channels", color = TextMuted) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = TextMuted) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = TextMuted)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SurfaceCard,
+                    unfocusedContainerColor = SurfaceCard,
+                    focusedBorderColor = OutlineSoft,
+                    unfocusedBorderColor = OutlineSoft,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    cursorColor = Accent,
+                ),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Import actions
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open .m3u", color = TextPrimary)
+                }
+                OutlinedButton(
+                    onClick = { showUrlDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add URL", color = TextPrimary)
+                }
+                if (isCustom) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { File(context.filesDir, CUSTOM_PLAYLIST).delete() }
+                            loadBuiltIn()
+                            toast("Back to the built-in playlist")
+                        }
+                    }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Built-in", color = Accent)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Group chips
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GroupChip(GROUP_ALL, channels.size, selectedGroup == GROUP_ALL) { selectedGroup = GROUP_ALL }
+                GroupChip(GROUP_FAVORITES, favorites.size, selectedGroup == GROUP_FAVORITES) { selectedGroup = GROUP_FAVORITES }
+                if (recents.isNotEmpty()) {
+                    GroupChip(GROUP_RECENT, recents.size, selectedGroup == GROUP_RECENT) { selectedGroup = GROUP_RECENT }
+                }
+                groups.forEach { group ->
+                    GroupChip(group, groupCounts[group] ?: 0, selectedGroup == group) { selectedGroup = group }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "${displayed.size} channel${if (displayed.size == 1) "" else "s"}" +
+                    if (selectedGroup == GROUP_ALL) "" else " in $selectedGroup",
+                color = TextMuted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+
+            when {
+                loading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Accent)
+                            Spacer(Modifier.height(12.dp))
+                            Text("Loading channels…", color = TextMuted)
+                        }
+                    }
+                }
+                loadError != null -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(loadError!!, color = TextPrimary, fontSize = 16.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { scope.launch { loadBuiltIn() } }) { Text("Retry") }
+                        }
+                    }
+                }
+                displayed.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                when {
+                                    selectedGroup == GROUP_FAVORITES -> "No favorites yet"
+                                    selectedGroup == GROUP_RECENT -> "Nothing watched yet"
+                                    query.isNotBlank() -> "No results for “$query”"
+                                    else -> "No channels"
+                                },
+                                color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                when {
+                                    selectedGroup == GROUP_FAVORITES -> "Tap the star on any channel to favorite it."
+                                    selectedGroup == GROUP_RECENT -> "Channels you play will appear here."
+                                    else -> "Try a different search or group."
+                                },
+                                color = TextMuted, fontSize = 14.sp,
+                            )
+                            if (query.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                TextButton(onClick = { query = "" }) { Text("Clear search", color = Accent) }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(displayed, key = { it.id }) { channel ->
+                            ChannelCard(
+                                channel = channel,
+                                isFavorite = channel.id in favorites,
+                                onToggleFavorite = { toggleFavorite(channel) },
+                                onClick = { play(channel, displayed) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUrlDialog) {
+        var urlText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showUrlDialog = false },
+            title = { Text("Load playlist from URL") },
+            text = {
+                Column {
+                    Text("Paste a direct .m3u / .m3u8 link. It replaces the current playlist (saved on this device).", color = TextMuted, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = urlText,
+                        onValueChange = { urlText = it },
+                        placeholder = { Text("https://example.com/playlist.m3u") },
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val raw = urlText.trim()
+                        showUrlDialog = false
+                        if (raw.isBlank()) return@TextButton
+                        val uri = Uri.parse(raw)
+                        if (uri.scheme != "http" && uri.scheme != "https") {
+                            toast("Enter an http(s) URL.")
+                            return@TextButton
+                        }
+                        scope.launch { loadFromUri(uri) }
+                    },
+                ) { Text("Load") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) Accent else SurfaceCard
+    val fg = if (selected) Color(0xFF1A1405) else TextPrimary
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (label == GROUP_FAVORITES) {
+                Icon(
+                    if (selected) Icons.Filled.Star else Icons.Filled.StarBorder,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(label, color = fg, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "$count",
+                color = if (selected) fg.copy(alpha = 0.75f) else TextMuted,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(
+    channel: Channel,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceCard,
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Column {
+            Box {
+                val logo = rememberLogoBitmap(channel.logoUrl)
+                Box(
+                    Modifier.fillMaxWidth().height(86.dp).padding(10.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0xFFF4F6F9)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (logo != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = logo,
+                            contentDescription = channel.name,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(6.dp),
+                        )
+                    } else {
+                        Text(
+                            channel.name.take(1).uppercase(),
+                            color = Color(0xFF27334A),
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(14.dp).size(32.dp)
+                        .clip(CircleShape).background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                        contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                        tint = if (isFavorite) Accent else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(
+                    channel.name,
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    minLines = 2,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(channel.group, color = TextMuted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
+                    if (channel.quality.isNotBlank()) {
+                        Text(
+                            channel.quality,
+                            color = Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.background(SurfaceHover, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Downloads a playlist from an http(s) URL (5 MB cap). Runs on IO at call sites. */
+private fun fetchUrlText(urlStr: String): String? {
+    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15_000
+        readTimeout = 15_000
+        instanceFollowRedirects = true
+        setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+        )
+    }
+    if (conn.responseCode !in 200..299) {
+        conn.disconnect()
+        return null
+    }
+    return conn.inputStream.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_PLAYLIST_BYTES) return null
+            out.write(buf, 0, n)
+        }
+        out.toByteArray().toString(Charsets.UTF_8)
+    }
+}
