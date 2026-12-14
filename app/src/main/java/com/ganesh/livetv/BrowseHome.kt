@@ -313,6 +313,7 @@ fun SplitBrowseHome(
                             holder = holder,
                             isFavorite = previewChannel?.id in favorites,
                             isTv = isTv,
+                            fillHeight = true,
                             onToggleFavorite = onToggleFavorite,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             modifier = Modifier.weight(0.62f).fillMaxHeight(),
@@ -494,6 +495,7 @@ private fun PreviewPane(
     holder: LivePlayerHolder,
     isFavorite: Boolean,
     isTv: Boolean,
+    fillHeight: Boolean = false,
     onToggleFavorite: (Channel) -> Unit,
     onWatch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -503,10 +505,15 @@ private fun PreviewPane(
         Epg.nowAndNext(programmes, nowMs)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Wide/TV: video takes the remaining height so the info panel below
+        // always fits on screen. Portrait: fixed 16:9 box above the list.
+        val videoModifier = if (fillHeight) {
+            Modifier.fillMaxWidth().weight(1f)
+        } else {
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        }
         Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+            videoModifier
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.Black)
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))

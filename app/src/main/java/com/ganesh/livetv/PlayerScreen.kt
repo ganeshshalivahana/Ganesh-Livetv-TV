@@ -512,9 +512,9 @@ fun PlayerScreen(
                     epgProgrammes.filter { it.startMs > tickMs }.take(24)
                 }
                 Column(
-                    Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)
+                    Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 16.dp)
                         .width(if (isTv) 384.dp else 320.dp)
-                        .fillMaxHeight(0.88f)
+                        .fillMaxHeight(0.74f)
                         .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
