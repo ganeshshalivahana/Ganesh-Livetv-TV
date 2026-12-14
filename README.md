@@ -65,6 +65,29 @@ Compose BOM 2026.02.01, Media3 1.8.0 (ExoPlayer HLS), minSdk 29 / targetSdk 36.
 - Not tested on the Android TV boxes (`BC-313-2/16`): the UI is touch-first;
   D-pad/leanback navigation would be a follow-up if you want it on those.
 
+## Broken-stream fixes (2026-12-14, round 2)
+
+Probed all 98 bundled URLs: 84 healthy, 14 dead (plus Zee Telugu, whose
+master loads but whose variants 404). Fixed with verified alternates
+(checked from PC, then on-device where reachable):
+
+- **6 TV Telugu** → YuppTV Akamai `smil:6tv` (was smartplaytv 404) ✅ plays
+- **ABN Andhra Jyoti** → `stream.ottlive.co.in/abnandhrajyothycdn` ✅ plays
+- **NewsX** → `cdn.pishow.tv/ott/live/1765` ✅ plays
+- **Studio One +** → tango origin (CloudFront alternate rendered video but
+  died with `ERROR_CODE_BEHIND_LIVE_WINDOW`)
+- Player now auto-recovers from `BEHIND_LIVE_WINDOW` (recreates player at
+  live edge, capped at 3) instead of showing the error panel.
+
+Still no working public source found for: Zee Telugu HD, Star Maa Gold,
+Zee Cinemalu, Discovery Channel SD/HD, National Geographic HD,
+Discovery Science, Star Sports 2 Telugu, News Capital Market, 4 SiDES TV,
+Al Jazeera Documentary (geo-blocked). Checked iptv-org, PublicIPTV,
+IPTV Cat, YuppTV smil patterns, JioStar CloudFront hosts, pirate panels
+(all timing out / unreachable on this network), and the Zee5 guest-token
+API flow (platform token works via launchapi, but playback is
+subscription-gated: `3804 Subscription or purchase couldn't be found`).
+
 ## Notes / limits
 
 - Stream availability is whatever the playlist points at — dead or

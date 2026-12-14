@@ -104,6 +104,7 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
     var retryCount by remember { mutableIntStateOf(0) }
+    var behindLiveRetries by remember { mutableIntStateOf(0) }
 
     fun setFullscreen(value: Boolean) {
         isFullscreen = value
@@ -152,6 +153,9 @@ fun PlayerScreen(
         isPlaying = false
         controlsVisible = true
     }
+    LaunchedEffect(channel.url) {
+        behindLiveRetries = 0
+    }
 
     val player = remember(channel.url, channel.referrer, channel.userAgent, retryCount) {
         val headers = mutableMapOf<String, String>()
@@ -182,6 +186,17 @@ fun PlayerScreen(
                     }
 
                     override fun onPlayerError(playerError: PlaybackException) {
+                        // Some live streams slide their DVR window past the playhead
+                        // (ERROR_CODE_BEHIND_LIVE_WINDOW). Recreating the player
+                        // re-joins at the live edge instead of dead-ending on the
+                        // error panel. Capped so a truly broken stream still errors.
+                        if (playerError.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                            behindLiveRetries < 3
+                        ) {
+                            behindLiveRetries++
+                            retryCount++
+                            return
+                        }
                         isBuffering = false
                         error = playerError.errorCodeName + ": " +
                             (playerError.cause?.message ?: playerError.message ?: "Stream unavailable")
