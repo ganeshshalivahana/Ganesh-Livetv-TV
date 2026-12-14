@@ -435,6 +435,7 @@ private fun GaneshLiveTvApp(
             onChannelChange = { play(it, playQueue) },
             epgProgrammes = epg[resolved.id].orEmpty(),
             holder = holder,
+            isTv = isTv,
             onBack = {
                 // Back from player keeps playback going in the mini-player bar.
                 miniChannel = resolved
@@ -486,10 +487,22 @@ private fun GaneshLiveTvApp(
                         color = TextMuted, fontSize = 13.sp,
                     )
                 }
-                IconButton(onClick = { showThemeDialog = true }) {
+                var paletteFocused by remember { mutableStateOf(false) }
+                IconButton(
+                    onClick = { showThemeDialog = true },
+                    modifier = Modifier
+                        .onFocusChanged { paletteFocused = it.isFocused }
+                        .then(if (paletteFocused) Modifier.border(2.dp, Accent, CircleShape) else Modifier),
+                ) {
                     Icon(Icons.Filled.Palette, contentDescription = "Theme accent", tint = Accent)
                 }
-                IconButton(onClick = { showGuide = true }) {
+                var guideFocused by remember { mutableStateOf(false) }
+                IconButton(
+                    onClick = { showGuide = true },
+                    modifier = Modifier
+                        .onFocusChanged { guideFocused = it.isFocused }
+                        .then(if (guideFocused) Modifier.border(2.dp, Accent, CircleShape) else Modifier),
+                ) {
                     Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary)
                 }
             }
@@ -808,10 +821,14 @@ private fun GaneshLiveTvApp(
 private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
     val bg = if (selected) Accent else SurfaceCard
     val fg = if (selected) Color(0xFF1A1405) else TextPrimary
+    var chipFocused by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick),
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .onFocusChanged { chipFocused = it.isFocused }
+            .then(if (chipFocused) Modifier.border(2.dp, Accent, RoundedCornerShape(999.dp)) else Modifier)
+            .clickable(onClick = onClick),
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -848,10 +865,14 @@ private fun RailSection(title: String, items: List<Channel>, onClick: (Channel) 
     )
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(items, key = { it.id }) { ch ->
+            var focused by remember(ch.id) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = SurfaceCard,
-                modifier = Modifier.width(104.dp).clickable { onClick(ch) },
+                modifier = Modifier.width(104.dp)
+                    .onFocusChanged { focused = it.isFocused }
+                    .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
+                    .clickable { onClick(ch) },
             ) {
                 Column(Modifier.padding(10.dp)) {
                     ChannelLogoTile(ch, size = 84.dp)

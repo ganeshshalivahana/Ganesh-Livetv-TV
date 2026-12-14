@@ -9,6 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -105,6 +108,7 @@ fun PlayerScreen(
     onEnhanceChange: (Boolean) -> Unit,
     epgProgrammes: List<Programme> = emptyList(),
     holder: LivePlayerHolder,
+    isTv: Boolean = false,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -161,6 +165,18 @@ fun PlayerScreen(
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    val playFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    // On TV, open straight into fullscreen with focus on play/pause.
+    LaunchedEffect(isTv, channel.id) {
+        if (isTv) {
+            setFullscreen(true)
+            try {
+                playFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -314,9 +330,10 @@ fun PlayerScreen(
                         Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = {
-                        holder.togglePlay()
-                    }) {
+                    CircleIconButton(
+                        onClick = { holder.togglePlay() },
+                        modifier = Modifier.focusRequester(playFocusRequester),
+                    ) {
                         Icon(
                             if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
@@ -566,10 +583,18 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun CircleIconButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun CircleIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
     IconButton(
         onClick = onClick,
-        modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape),
+        modifier = modifier
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (focused) Modifier.border(2.dp, Accent, CircleShape) else Modifier)
+            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
     ) {
         content()
     }
