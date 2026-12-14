@@ -134,7 +134,9 @@ fun PlayerScreen(
         Epg.nowAndNext(epgProgrammes, tickMs)
     }
     // Start/resume this channel in the shared holder (no-op if already playing it).
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     LaunchedEffect(channel.id) {
+        keyboardController?.hide()
         holder.play(channel)
         controlsVisible = true
     }

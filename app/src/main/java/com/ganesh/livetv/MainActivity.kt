@@ -178,6 +178,7 @@ private fun GaneshLiveTvApp(
     isTv: Boolean = false,
 ) {
     val context = LocalContext.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val store = remember { Store(context) }
     val scope = rememberCoroutineScope()
 
@@ -351,6 +352,7 @@ private fun GaneshLiveTvApp(
                 }
                 if (ok) {
                     autoFocusDone = true
+                    keyboardController?.hide()
                     return@LaunchedEffect
                 }
                 delay(700)
@@ -380,6 +382,7 @@ private fun GaneshLiveTvApp(
     }
 
     fun play(channel: Channel, queue: List<Channel>) {
+        keyboardController?.hide()
         miniChannel = null
         playQueue = queue.ifEmpty { channels }
         playing = channel
@@ -628,9 +631,10 @@ private fun GaneshLiveTvApp(
                             .focusRequester(railFocusRequester)
                             .onPlaced {
                                 if (isTv && !autoFocusDone) {
-                                    autoFocusDone = true
                                     try {
                                         railFocusRequester.requestFocus()
+                                        autoFocusDone = true
+                                        keyboardController?.hide()
                                     } catch (_: Exception) {
                                     }
                                 }
@@ -711,9 +715,10 @@ private fun GaneshLiveTvApp(
                                         .focusRequester(gridFocusRequester)
                                         .onPlaced {
                                             if (isTv && !autoFocusDone) {
-                                                autoFocusDone = true
                                                 try {
                                                     gridFocusRequester.requestFocus()
+                                                    autoFocusDone = true
+                                                    keyboardController?.hide()
                                                 } catch (_: Exception) {
                                                 }
                                             }
