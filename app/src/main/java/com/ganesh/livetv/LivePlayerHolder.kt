@@ -269,6 +269,12 @@ class LivePlayerHolder(
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         isBuffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+                        if (channel?.let { isSlowLiveChannel(it) } == true) {
+                            android.util.Log.d(
+                                "GLTVBuf",
+                                "state=$state pos=${player?.currentPosition} buffered=${player?.bufferedPosition} dur=${player?.duration}",
+                            )
+                        }
                         if (state == Player.STATE_READY) {
                             isBuffering = false
                             error = null
