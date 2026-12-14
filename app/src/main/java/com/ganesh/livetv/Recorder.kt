@@ -55,11 +55,16 @@ object Recorder {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val safeName = channel.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
         val file = File(recordingsDir(context), "${safeName}_$stamp.ts")
+        runCatching { file.createNewFile() }
         currentFile = file
         startedAtMs = System.currentTimeMillis()
         isRecording = true
         job = scope.launch {
-            runRecording(channel, file)
+            try {
+                runRecording(channel, file)
+            } catch (_: Throwable) {
+                // Best-effort recording: segment/network failures are transient.
+            }
             withContext(Dispatchers.Main) {
                 isRecording = false
             }
