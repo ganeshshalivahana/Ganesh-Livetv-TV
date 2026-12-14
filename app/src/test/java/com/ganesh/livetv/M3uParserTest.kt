@@ -110,4 +110,22 @@ class M3uParserTest {
         assertEquals("Movies", channels[1].group)
         assertTrue(channels[1].url.startsWith("http://"))
     }
+
+    @Test
+    fun duplicateTvgIdsAreDedupedInsteadOfCrashingLists() {
+        // Regression: imported playlists often repeat one tvg-id per feed;
+        // duplicate LazyColumn keys crashed the app with IllegalArgumentException.
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="SunGemini.in@SD" group-title="General",Sun Gemini (576p)
+            https://example.com/a.m3u8
+            #EXTINF:-1 tvg-id="SunGemini.in@SD" group-title="General",Sun Gemini Alt
+            https://example.com/b.m3u8
+            #EXTINF:-1 tvg-id="SunGemini.in@SD" group-title="General",Sun Gemini Alt 2
+            https://example.com/c.m3u8
+        """.trimIndent()
+        val channels = M3uParser.parse(text)
+        assertEquals(3, channels.size)
+        assertEquals(listOf("SunGemini.in@SD", "SunGemini.in@SD#2", "SunGemini.in@SD#3"), channels.map { it.id })
+    }
 }

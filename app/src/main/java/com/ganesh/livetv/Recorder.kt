@@ -28,6 +28,7 @@ import java.util.Locale
  * one-level master playlists (first variant). Best-effort by design.
  */
 object Recorder {
+    private const val MAX_RECORDING_BYTES = 1_500_000_000L
     var isRecording by mutableStateOf(false)
         private set
     var currentFile: File? by mutableStateOf(null)
@@ -85,6 +86,8 @@ object Recorder {
         var streamUrl = channel.url
         FileOutputStream(file).use { out ->
             while (currentCoroutineContext().isActive) {
+                // Safety cap (~1.5 GB) so a forgotten recording cannot fill the disk.
+                if (file.length() > MAX_RECORDING_BYTES) break
                 try {
                     val playlist = fetchText(streamUrl, ua, headers) ?: break
                     var text = playlist

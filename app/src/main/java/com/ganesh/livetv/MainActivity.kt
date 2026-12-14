@@ -309,14 +309,15 @@ private fun GaneshLiveTvApp(
         loading = true
         try {
             val custom = File(context.filesDir, CUSTOM_PLAYLIST)
-            val text = withContext(Dispatchers.IO) {
-                if (custom.isFile && custom.length() in 1..MAX_PLAYLIST_BYTES.toLong()) {
+            // Parse on IO too: a multi-MB imported playlist must not block the UI thread.
+            val parsed = withContext(Dispatchers.IO) {
+                val text = if (custom.isFile && custom.length() in 1..MAX_PLAYLIST_BYTES.toLong()) {
                     custom.readText()
                 } else {
                     context.assets.open("playlists/telugu_playlist.m3u").bufferedReader().readText()
                 }
+                M3uParser.parse(text)
             }
-            val parsed = M3uParser.parse(text)
             channels = parsed
             isCustom = custom.isFile
             loadError = if (parsed.isEmpty()) "The playlist contains no channels." else null
@@ -655,10 +656,10 @@ private fun GaneshLiveTvApp(
                 val a = root.optJSONArray(name) ?: return emptyList()
                 return (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
             }
-            store.replaceFavorites("main", arr("favorites_main"))
-            store.replaceFavorites("kids", arr("favorites_kids"))
-            store.saveFavoriteOrder(arr("favorite_order"))
-            store.replaceHidden(arr("hidden"))
+            store.replaceFavorites("main", arr("favorites_main").take(1000))
+            store.replaceFavorites("kids", arr("favorites_kids").take(1000))
+            store.saveFavoriteOrder(arr("favorite_order").take(1000))
+            store.replaceHidden(arr("hidden").take(1000))
             if (root.has("accent")) store.setAccentName(root.optString("accent"))
             if (root.has("enhance")) store.setEnhanceEnabled(root.optBoolean("enhance"))
             if (root.has("resume")) store.setResumeEnabled(root.optBoolean("resume"))
@@ -667,15 +668,16 @@ private fun GaneshLiveTvApp(
             if (root.has("last_channel")) store.setLastChannelId(root.optString("last_channel").takeIf { it.isNotBlank() })
             val pls = root.optJSONArray("saved_url_playlists")
             if (pls != null) {
-                val restored = (0 until pls.length()).mapNotNull { i ->
+                val restored = (0 until minOf(pls.length(), 50)).mapNotNull { i ->
                     val o = pls.optJSONObject(i) ?: return@mapNotNull null
+                    val ref = o.optString("ref")
                     SavedPlaylist(
                         id = System.currentTimeMillis().toString() + "_" + i,
                         name = o.optString("name", "Playlist"),
                         kind = "URL",
-                        ref = o.optString("ref"),
-                        count = o.optInt("count", 0),
-                    ).takeIf { it.ref.isNotBlank() }
+                        ref = ref,
+                        count = o.optInt("count", 0).coerceIn(0, 100_000),
+                    ).takeIf { it.ref.startsWith("http://") || it.ref.startsWith("https://") }
                 }
                 val existingFiles = store.savedPlaylists().filter { it.kind == "FILE" }
                 store.savePlaylists(existingFiles + restored)
@@ -1241,15 +1243,21 @@ private fun fetchUrlText(urlStr: String): String? {
 }
 
 
-/** Kids-profile filter: groups/names mentioning kids/kidz/cartoons. */
-private fun isKidsChannel(ch: Channel): Boolean {
+/**
+ * Kids-profile filter. The bundled playlist has no dedicated Kids group,
+ * so match kid/cartoon/toon names AND the generally-safe entertainment,
+ * comedy, music, religious, lifestyle and movies groups (news/finance/
+ * sports/documentary stay out of the Kids profile).
+ */
+internal fun isKidsChannel(ch: Channel): Boolean {
     val g = ch.group.lowercase()
     val n = ch.name.lowercase()
-    return "kid" in g || "kid" in n || "cartoon" in g || "toon" in n
+    if ("kid" in g || "kid" in n || "cartoon" in g || "toon" in n) return true
+    return ch.group in setOf("Entertainment", "Comedy", "Music", "Religious", "Lifestyle", "Movies")
 }
 
 /** Voice/search matching: exact normalized name, then containment, then tokens. */
-private fun findChannelByQuery(query: String, list: List<Channel>): Channel? {
+internal fun findChannelByQuery(query: String, list: List<Channel>): Channel? {
     fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
     val q = norm(query)
     if (q.isBlank()) return null

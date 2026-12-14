@@ -96,6 +96,22 @@ fun MultiViewScreen(
     DisposableEffect(players) {
         onDispose { players.forEach { runCatching { it.release() } } }
     }
+    // Pause all four decoders when the app leaves the foreground so
+    // multi-view cannot drain battery/bandwidth in the background.
+    DisposableEffect(players) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP ->
+                    players.forEach { runCatching { it.pause() } }
+                androidx.lifecycle.Lifecycle.Event.ON_START ->
+                    players.forEach { runCatching { it.play() } }
+                else -> {}
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
 
     fun loadTile(k: Int, chIdx: Int) {
         val ch = channels.getOrNull(chIdx) ?: return

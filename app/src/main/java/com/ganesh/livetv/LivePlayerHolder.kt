@@ -118,6 +118,7 @@ class LivePlayerHolder(
     private var trackSelector: DefaultTrackSelector? = null
     private var repairUrls: List<String> = emptyList()
     private var repairTried = false
+    private var repairIndexCache: String? = null
     private val repairScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /** User quality cap: "Auto", "1080p", "720p", "480p" or "360p". */
@@ -381,7 +382,9 @@ class LivePlayerHolder(
         val found = mutableListOf<String>()
         swapped?.let { found += it }
         try {
-            val text = fetchTextBlocking("https://iptv-org.github.io/iptv/countries/in.m3u")
+            val text = repairIndexCache
+                ?: fetchTextBlocking("https://iptv-org.github.io/iptv/countries/in.m3u")
+                    .also { if (it.isNotBlank()) repairIndexCache = it }
             val base = ch.id.substringBefore('@')
             var pendingMatch = false
             for (raw in text.lineSequence()) {

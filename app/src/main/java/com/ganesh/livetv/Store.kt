@@ -70,19 +70,30 @@ class Store(context: Context) {
         prefs.edit().putStringSet(favKey(profile), ids.toSet()).apply()
     }
 
-    // ---- PIN (simple hash; gates switching out of the Kids profile) -------
-    fun hasPin(): Boolean = prefs.contains(KEY_PIN)
+    // ---- PIN (SHA-256 hex; gates switching out of the Kids profile) -------
+    // Legacy builds stored a bare hashCode Int under KEY_PIN; checkPin still
+    // accepts it so an existing PIN keeps working after upgrade.
+    fun hasPin(): Boolean = prefs.contains(KEY_PIN_STR) || prefs.contains(KEY_PIN)
 
     fun setPin(pin: String) {
-        prefs.edit().putInt(KEY_PIN, pin.hashCode()).apply()
+        prefs.edit().putString(KEY_PIN_STR, sha256Hex(pin)).remove(KEY_PIN).apply()
     }
 
     fun clearPin() {
-        prefs.edit().remove(KEY_PIN).apply()
+        prefs.edit().remove(KEY_PIN_STR).remove(KEY_PIN).apply()
     }
 
-    fun checkPin(pin: String): Boolean =
-        prefs.getInt(KEY_PIN, Int.MIN_VALUE) == pin.hashCode()
+    fun checkPin(pin: String): Boolean {
+        val stored = prefs.getString(KEY_PIN_STR, null)
+        if (stored != null) return stored == sha256Hex(pin)
+        return prefs.getInt(KEY_PIN, Int.MIN_VALUE) == pin.hashCode()
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     // ---- hidden channels (removed from every list) -------------------------
     fun hiddenIds(): Set<String> = prefs.getStringSet(KEY_HIDDEN, emptySet()).orEmpty().toSet()
@@ -289,6 +300,7 @@ class Store(context: Context) {
         private const val KEY_WIDGET_NAMES = "widget_names"
         private const val KEY_PROFILE = "profile"
         private const val KEY_PIN = "pin_hash"
+        private const val KEY_PIN_STR = "pin_hash_v2"
         private const val KEY_HIDDEN = "hidden_ids"
         private const val KEY_FAV_ORDER = "favorite_order"
         private const val KEY_LAST_CHANNEL = "last_channel"
