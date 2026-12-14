@@ -244,20 +244,26 @@ class LivePlayerHolder(
                         .setBufferDurationsMs(8_000, 90_000, 2_000, 6_000)
                         .build()
                 } else {
-                    // Fast first frame for live: small startup buffer.
+                    // Fast first frame for live: tiny startup thresholds so
+                    // zaps show picture as soon as the first segment lands.
                     DefaultLoadControl.Builder()
                         .setPrioritizeTimeOverSizeThresholds(true)
-                        .setBufferDurationsMs(4_000, 15_000, 1_000, 2_000)
+                        .setBufferDurationsMs(3_000, 12_000, 600, 1_200)
                         .build()
                 },
             )
             .setTrackSelector(
                 DefaultTrackSelector(appContext).apply {
-                    // Allow up to 8K30/4K120 tracks; adaptive selection picks a
-                    // fast-start track and ramps up (no forced-highest stall).
+                    // Phones may select up to 8K; TV boxes are capped at the
+                    // panel's 1080p so they never waste seconds decoding an
+                    // oversized rendition they cannot display. Adaptive
+                    // selection still picks a fast-start track and ramps up.
                     setParameters(
                         buildUponParameters()
-                            .setMaxVideoSize(7680, 4320)
+                            .setMaxVideoSize(
+                                if (isTvDevice) 1920 else 7680,
+                                if (isTvDevice) 1080 else 4320,
+                            )
                             .setMaxVideoFrameRate(120)
                             .build(),
                     )

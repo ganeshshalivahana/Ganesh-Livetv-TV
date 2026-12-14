@@ -105,14 +105,17 @@ fun SplitBrowseHome(
 
     val previewChannel = listChannels.firstOrNull { it.id == previewId }
         ?: listChannels.firstOrNull()
+    val numberByIdAll = remember(allChannels) {
+        allChannels.mapIndexed { index, ch -> ch.id to (index + 1) }.toMap()
+    }
 
-    // Preview playback of the focused/tapped channel WITH SOUND. Debounced
-    // to ~0.9s so fast Down-key surfing flies through the list instantly —
-    // intermediate channels never start loading; only the channel where
-    // focus settles actually switches the stream.
+    // Preview playback of the focused/tapped channel WITH SOUND. Short
+    // 300ms settle debounce: single Down presses react almost immediately,
+    // while holding Down (focus keeps moving, timer keeps resetting) still
+    // only loads the channel where focus finally stops.
     LaunchedEffect(previewChannel?.id) {
         val ch = previewChannel ?: return@LaunchedEffect
-        delay(900)
+        delay(300)
         if (holder.channel?.id != ch.id) {
             holder.play(ch, muted = false)
         } else {
@@ -251,6 +254,7 @@ fun SplitBrowseHome(
                             isFavorite = previewChannel?.id in favorites,
                             isTv = isTv,
                             onToggleFavorite = onToggleFavorite,
+                            channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -316,6 +320,7 @@ fun SplitBrowseHome(
                             isTv = isTv,
                             fillHeight = true,
                             onToggleFavorite = onToggleFavorite,
+                            channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             modifier = Modifier.weight(0.62f).fillMaxHeight(),
                         )
@@ -498,6 +503,7 @@ private fun PreviewPane(
     isFavorite: Boolean,
     isTv: Boolean,
     fillHeight: Boolean = false,
+    channelNumber: Int = 0,
     onToggleFavorite: (Channel) -> Unit,
     onWatch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -614,6 +620,15 @@ private fun PreviewPane(
                 Text("Select a channel to preview it here.", color = TextMuted, fontSize = 14.sp)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (channelNumber > 0) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp)).background(Accent)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("#$channelNumber", color = Color(0xFF1A1405), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             channel.name,

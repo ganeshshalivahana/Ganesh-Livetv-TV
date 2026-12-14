@@ -135,6 +135,15 @@ fun PlayerScreen(
     // channels; Centre brings controls up, they auto-hide again).
     var controlsVisible by remember { mutableStateOf(!isTv) }
     var numberBuffer by remember { mutableStateOf("") }
+    // Reset the controls auto-hide timer on remote presses while shown.
+    var controlsTick by remember { mutableIntStateOf(0) }
+    // Classic TV style: flash "channel number + name" briefly on zap/open.
+    var showChannelOsd by remember { mutableStateOf(false) }
+    val channelNumber = remember(channel.id, allChannels, queue) {
+        val idx = allChannels.indexOfFirst { it.id == channel.id }
+            .takeIf { it >= 0 } ?: queue.indexOfFirst { it.id == channel.id }
+        if (idx >= 0) idx + 1 else 0
+    }
     val boxFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(numberBuffer) {
         if (numberBuffer.isNotEmpty()) {
@@ -167,6 +176,9 @@ fun PlayerScreen(
         keyboardController?.hide()
         holder.play(channel)
         controlsVisible = true
+        showChannelOsd = true
+        delay(2_500)
+        showChannelOsd = false
     }
     // Sleep timer: pause everything and leave the player when it fires.
     LaunchedEffect(sleepMinutes) {
@@ -252,12 +264,12 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls a few seconds after they appear (while playing
-    // cleanly). In fullscreen they stay until Back/tap so the EPG panel
-    // can be browsed with the remote.
-    LaunchedEffect(controlsVisible, isPlaying, error, isFullscreen) {
-        if (controlsVisible && isPlaying && error == null && !isFullscreen) {
-            delay(3_500)
+    // Auto-hide controls 4 seconds after they appear in fullscreen (3.5s
+    // in the small player). Every remote press while they are shown resets
+    // the timer (controlsTick), so browsing the EPG panel keeps them up.
+    LaunchedEffect(controlsVisible, isPlaying, error, isFullscreen, controlsTick) {
+        if (controlsVisible && isPlaying && error == null) {
+            delay(if (isFullscreen) 4_000 else 3_500)
             controlsVisible = false
         }
         if (!controlsVisible && isTv) {
@@ -292,6 +304,7 @@ fun PlayerScreen(
                     // digits buffer a channel number, Up/Down zap, Centre
                     // shows controls (focus moves to play/pause).
                     if (isTv && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        if (controlsVisible) controlsTick++
                         val digit = when (event.key) {
                             androidx.compose.ui.input.key.Key.Zero, androidx.compose.ui.input.key.Key.NumPad0 -> '0'
                             androidx.compose.ui.input.key.Key.One, androidx.compose.ui.input.key.Key.NumPad1 -> '1'
@@ -395,6 +408,15 @@ fun PlayerScreen(
                     Spacer(Modifier.width(10.dp))
                     ChannelLogoTile(channel, size = 40.dp)
                     Spacer(Modifier.width(10.dp))
+                    if (channelNumber > 0) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp)).background(Accent)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("#$channelNumber", color = Color(0xFF1A1405), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             channel.name,
@@ -669,6 +691,30 @@ fun PlayerScreen(
                 }
             }
 
+            // Transient channel-number OSD (classic TV style): flashes on
+            // open/zap in fullscreen, then fades away on its own.
+            if (isFullscreen && showChannelOsd) {
+                Row(
+                    Modifier.align(Alignment.TopCenter).padding(top = 76.dp)
+                        .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (channelNumber > 0) {
+                        Text("#$channelNumber", color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(
+                        channel.name,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             if (numberBuffer.isNotEmpty()) {
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
@@ -740,7 +786,11 @@ fun PlayerScreen(
                     Column(Modifier.weight(1f)) {
                         Text(channel.name, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            listOf(channel.group, channel.quality).filter { it.isNotBlank() }.joinToString(" • "),
+                            listOfNotNull(
+                                if (channelNumber > 0) "#$channelNumber" else null,
+                                channel.group.takeIf { it.isNotBlank() },
+                                channel.quality.takeIf { it.isNotBlank() },
+                            ).joinToString(" • "),
                             color = TextMuted, fontSize = 13.sp,
                         )
                         if (nowProgramme != null) {
