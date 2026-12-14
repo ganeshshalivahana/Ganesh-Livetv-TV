@@ -1,0 +1,693 @@
+package com.ganesh.livetv
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+
+/**
+ * Split home: all channels as a single list on the left, a live (muted)
+ * preview of the focused/tapped channel on the right. No filter chips or
+ * section rows. On TV, moving D-pad focus changes the preview and Centre
+ * opens the channel full-screen; digit entry jumps by channel number.
+ * On narrow portrait phones the preview sits above the list instead.
+ */
+@Composable
+fun SplitBrowseHome(
+    listChannels: List<Channel>,
+    allChannels: List<Channel>,
+    epg: Map<String, List<Programme>>,
+    favorites: Set<String>,
+    healthyIds: Set<String>,
+    brokenIds: Set<String>,
+    holder: LivePlayerHolder,
+    isTv: Boolean,
+    subtitle: String,
+    searchEnabled: Boolean = false,
+    query: String = "",
+    onQueryChange: (String) -> Unit = {},
+    digitEntry: Boolean = false,
+    onToggleFavorite: (Channel) -> Unit,
+    onWatch: (Channel, List<Channel>) -> Unit,
+    onOpenGuide: () -> Unit,
+    onOpenTheme: () -> Unit,
+    headerActions: @Composable () -> Unit = {},
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var previewId by remember { mutableStateOf<String?>(null) }
+    var numberBuffer by remember { mutableStateOf("") }
+    val firstFocusRequester = remember { FocusRequester() }
+    var focusDone by remember { mutableStateOf(false) }
+
+    val previewChannel = listChannels.firstOrNull { it.id == previewId }
+        ?: listChannels.firstOrNull()
+
+    // Debounced muted preview playback of the focused/tapped channel.
+    LaunchedEffect(previewChannel?.id) {
+        val ch = previewChannel ?: return@LaunchedEffect
+        delay(300)
+        if (holder.channel?.id != ch.id) {
+            holder.play(ch, muted = true)
+        }
+    }
+
+    // Channel-number entry (TV remote digits): jump after a short pause.
+    LaunchedEffect(numberBuffer) {
+        if (numberBuffer.isNotEmpty()) {
+            delay(1500)
+            val n = numberBuffer.toIntOrNull()
+            numberBuffer = ""
+            if (n != null && digitEntry && allChannels.isNotEmpty()) {
+                val idx = n - 1
+                if (idx in allChannels.indices) onWatch(allChannels[idx], allChannels)
+            }
+        }
+    }
+
+    fun requestInitialFocus() {
+        if (focusDone || !isTv) return
+        try {
+            firstFocusRequester.requestFocus()
+            focusDone = true
+            keyboardController?.hide()
+        } catch (_: Exception) {
+        }
+    }
+
+    LaunchedEffect(isTv, listChannels.isNotEmpty()) {
+        if (isTv && listChannels.isNotEmpty()) {
+            repeat(20) {
+                if (focusDone) return@LaunchedEffect
+                requestInitialFocus()
+                delay(700)
+            }
+        }
+    }
+
+    GlassAmbientBackground(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = if (isTv) 24.dp else 16.dp)
+                .then(
+                    if (digitEntry) {
+                        Modifier.onKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                val digit = digitForKey(event.key)
+                                if (digit != null) {
+                                    if (numberBuffer.length < 3) numberBuffer += digit
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            Spacer(Modifier.height(if (isTv) 14.dp else 10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(if (isTv) 50.dp else 44.dp)
+                        .liquidGlass(RoundedCornerShape(14.dp), tintColor = AccentRed, elevated = true),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.LiveTv,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(if (isTv) 28.dp else 24.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Ganesh Live TV",
+                        color = TextPrimary,
+                        fontSize = if (isTv) 26.sp else 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Text(subtitle, color = TextMuted, fontSize = if (isTv) 14.sp else 12.sp, maxLines = 1)
+                }
+                headerActions()
+                GlassCircleButton(onClick = onOpenTheme, size = if (isTv) 50.dp else 44.dp) {
+                    Icon(Icons.Filled.Palette, contentDescription = "Theme accent", tint = Accent, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                GlassCircleButton(onClick = onOpenGuide, size = if (isTv) 50.dp else 44.dp) {
+                    Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary, modifier = Modifier.size(24.dp))
+                }
+            }
+
+            if (searchEnabled) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Search channels", color = TextMuted) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = "Search", tint = TextMuted)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = SurfaceCard.copy(alpha = 0.72f),
+                        unfocusedContainerColor = SurfaceCard.copy(alpha = 0.72f),
+                        focusedBorderColor = Accent.copy(alpha = 0.6f),
+                        unfocusedBorderColor = OutlineSoft,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = Accent,
+                    ),
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                if (maxWidth < 600.dp) {
+                    // Portrait phone: preview on top, channel list below.
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PreviewPane(
+                            channel = previewChannel,
+                            programmes = previewChannel?.let { epg[it.id].orEmpty() } ?: emptyList(),
+                            holder = holder,
+                            isFavorite = previewChannel?.id in favorites,
+                            isTv = isTv,
+                            onToggleFavorite = onToggleFavorite,
+                            onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ChannelListPane(
+                            listChannels = listChannels,
+                            allChannels = allChannels,
+                            epg = epg,
+                            favorites = favorites,
+                            healthyIds = healthyIds,
+                            brokenIds = brokenIds,
+                            previewId = previewChannel?.id,
+                            isTv = isTv,
+                            firstFocusRequester = firstFocusRequester,
+                            onFocusChannel = { previewId = it.id },
+                            onFirstPlaced = { requestInitialFocus() },
+                            onTapChannel = { ch ->
+                                if (isTv) {
+                                    onWatch(ch, listChannels)
+                                } else if (ch.id == previewChannel?.id && holder.player != null) {
+                                    onWatch(ch, listChannels)
+                                } else {
+                                    previewId = ch.id
+                                }
+                            },
+                            onToggleFavorite = onToggleFavorite,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        )
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        ChannelListPane(
+                            listChannels = listChannels,
+                            allChannels = allChannels,
+                            epg = epg,
+                            favorites = favorites,
+                            healthyIds = healthyIds,
+                            brokenIds = brokenIds,
+                            previewId = previewChannel?.id,
+                            isTv = isTv,
+                            firstFocusRequester = firstFocusRequester,
+                            onFocusChannel = { previewId = it.id },
+                            onFirstPlaced = { requestInitialFocus() },
+                            onTapChannel = { ch ->
+                                if (isTv) {
+                                    onWatch(ch, listChannels)
+                                } else if (ch.id == previewChannel?.id && holder.player != null) {
+                                    onWatch(ch, listChannels)
+                                } else {
+                                    previewId = ch.id
+                                }
+                            },
+                            onToggleFavorite = onToggleFavorite,
+                            modifier = Modifier.weight(0.38f).fillMaxHeight(),
+                        )
+                        PreviewPane(
+                            channel = previewChannel,
+                            programmes = previewChannel?.let { epg[it.id].orEmpty() } ?: emptyList(),
+                            holder = holder,
+                            isFavorite = previewChannel?.id in favorites,
+                            isTv = isTv,
+                            onToggleFavorite = onToggleFavorite,
+                            onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
+                            modifier = Modifier.weight(0.62f).fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (numberBuffer.isNotEmpty()) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp)
+                    .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+            ) {
+                Text(numberBuffer, color = Accent, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelListPane(
+    listChannels: List<Channel>,
+    allChannels: List<Channel>,
+    epg: Map<String, List<Programme>>,
+    favorites: Set<String>,
+    healthyIds: Set<String>,
+    brokenIds: Set<String>,
+    previewId: String?,
+    isTv: Boolean,
+    firstFocusRequester: FocusRequester,
+    onFocusChannel: (Channel) -> Unit,
+    onFirstPlaced: () -> Unit,
+    onTapChannel: (Channel) -> Unit,
+    onToggleFavorite: (Channel) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val numberById = remember(allChannels) {
+        allChannels.mapIndexed { index, ch -> ch.id to (index + 1) }.toMap()
+    }
+    Column(
+        modifier
+            .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
+            .padding(8.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "All Channels",
+                color = TextPrimary,
+                fontSize = if (isTv) 18.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Text("${listChannels.size}", color = TextMuted, fontSize = 13.sp)
+        }
+        if (listChannels.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No channels", color = TextMuted, fontSize = 15.sp)
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                itemsIndexed(listChannels, key = { _, ch -> ch.id }) { index, channel ->
+                    var rowFocused by remember(channel.id) { mutableStateOf(false) }
+                    val isPreview = channel.id == previewId
+                    val rowScale by animateFloatAsState(
+                        targetValue = if (rowFocused && isTv) 1.03f else 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                        label = "rowScale",
+                    )
+                    val nowProgramme = remember(channel.id, epg) {
+                        Epg.nowAndNext(epg[channel.id].orEmpty(), System.currentTimeMillis()).first
+                    }
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
+                        .then(
+                            if (isTv && index == 0) {
+                                Modifier
+                                    .focusRequester(firstFocusRequester)
+                                    .onPlaced { onFirstPlaced() }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .onFocusChanged { state ->
+                            rowFocused = state.isFocused
+                            if (state.isFocused) onFocusChannel(channel)
+                        }
+                        .then(
+                            if (rowFocused) {
+                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
+                            } else if (isPreview) {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            when {
+                                rowFocused -> Accent.copy(alpha = 0.16f)
+                                isPreview -> Color.White.copy(alpha = 0.07f)
+                                else -> Color.Transparent
+                            },
+                        )
+                        // NOTE: no explicit .focusable() — clickable() is
+                        // already focusable; a second one swallows Centre.
+                        .clickable { onTapChannel(channel) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${numberById[channel.id] ?: (index + 1)}",
+                            color = if (rowFocused || isPreview) Accent else TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.width(30.dp),
+                            maxLines = 1,
+                        )
+                        ChannelLogoTile(channel, size = if (isTv) 50.dp else 46.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                channel.name,
+                                color = TextPrimary,
+                                fontSize = if (isTv) 16.sp else 15.sp,
+                                fontWeight = if (isPreview) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                nowProgramme?.let { "▶ ${it.title}" } ?: channel.group,
+                                color = if (nowProgramme != null) Accent else TextMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (channel.id in healthyIds || channel.id in brokenIds) {
+                            Box(
+                                Modifier.size(10.dp).clip(CircleShape)
+                                    .background(if (channel.id in healthyIds) Color(0xFF3ECF8E) else AccentRed)
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        if (isTv) {
+                            if (channel.id in favorites) {
+                                Icon(Icons.Filled.Star, contentDescription = "Favorite", tint = Accent, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            IconButton(onClick = { onToggleFavorite(channel) }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    if (channel.id in favorites) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (channel.id in favorites) Accent else TextMuted,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewPane(
+    channel: Channel?,
+    programmes: List<Programme>,
+    holder: LivePlayerHolder,
+    isFavorite: Boolean,
+    isTv: Boolean,
+    onToggleFavorite: (Channel) -> Unit,
+    onWatch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val nowMs = remember { System.currentTimeMillis() }
+    val (nowProgramme, nextProgramme) = remember(channel?.id, programmes) {
+        Epg.nowAndNext(programmes, nowMs)
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color.Black)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                .clickable(enabled = channel != null) { onWatch() },
+        ) {
+            val isThisChannel = channel != null && holder.channel?.id == channel.id
+            if (channel == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No channel selected", color = TextMuted, fontSize = 15.sp)
+                }
+            } else if (isThisChannel && holder.player != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = holder.player
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        }
+                    },
+                    update = { view -> view.player = holder.player },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ChannelLogoTile(channel, size = if (isTv) 96.dp else 72.dp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(channel.name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+            // Bottom gradient + LIVE / quality pills.
+            Box(
+                Modifier.fillMaxWidth().height(64.dp).align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                        ),
+                    ),
+            )
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp)).background(AccentRed).padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("LIVE PREVIEW", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                if (channel != null && channel.quality.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(channel.quality, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            if (isThisChannel && holder.isBuffering && holder.error == null) {
+                CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center).size(44.dp))
+            }
+            if (isThisChannel && holder.error != null) {
+                Text(
+                    "Preview unavailable",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+        }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+        ) {
+            if (channel == null) {
+                Text("Select a channel to preview it here.", color = TextMuted, fontSize = 14.sp)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            channel.name,
+                            color = TextPrimary,
+                            fontSize = if (isTv) 22.sp else 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            listOf(channel.group, channel.quality).filter { it.isNotBlank() }.joinToString(" · "),
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    GlassPillButton(onClick = { onToggleFavorite(channel) }) {
+                        Icon(
+                            if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = "Favorite",
+                            tint = Accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isFavorite) "Favourited" else "Favourite", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (nowProgramme != null) {
+                    Text(
+                        "NOW · till ${Epg.formatTime(nowProgramme.endMs)}",
+                        color = Accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    Text(
+                        nowProgramme.title,
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val span = (nowProgramme.endMs - nowProgramme.startMs).coerceAtLeast(1L)
+                    val frac = ((nowMs - nowProgramme.startMs).toFloat() / span).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { frac },
+                        color = Accent,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                    )
+                    if (nextProgramme != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Next · ${Epg.formatTime(nextProgramme.startMs)} — ${nextProgramme.title}",
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text("No programme guide for this channel right now.", color = TextMuted, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassPillButton(onClick = onWatch, tintColor = Accent) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color(0xFF1A1405), modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Watch full screen", color = Color(0xFF1A1405), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        if (isTv) "OK opens fullscreen · type a channel number to jump" else "Tap the preview to watch fullscreen",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun digitForKey(key: Key): Char? = when (key) {
+    Key.Zero, Key.NumPad0 -> '0'
+    Key.One, Key.NumPad1 -> '1'
+    Key.Two, Key.NumPad2 -> '2'
+    Key.Three, Key.NumPad3 -> '3'
+    Key.Four, Key.NumPad4 -> '4'
+    Key.Five, Key.NumPad5 -> '5'
+    Key.Six, Key.NumPad6 -> '6'
+    Key.Seven, Key.NumPad7 -> '7'
+    Key.Eight, Key.NumPad8 -> '8'
+    Key.Nine, Key.NumPad9 -> '9'
+    else -> null
+}

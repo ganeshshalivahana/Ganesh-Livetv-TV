@@ -87,12 +87,15 @@ class LivePlayerHolder(
     private var enhanceDroppedForChannel = false
     private var currentUrl: String? = null
     private var currentUseEffects = false
+    private var currentMuted = false
     private var healthyReported = false
     private var appliedHeaderKey: String? = null
 
-    fun play(ch: Channel) {
+    fun play(ch: Channel, muted: Boolean = false) {
+        currentMuted = muted
         val existing = player
         if (existing != null && channel?.id == ch.id && currentUrl == urlAt(ch, altIndex)) {
+            existing.volume = if (muted) 0f else 1f
             existing.playWhenReady = true
             return
         }
@@ -170,6 +173,7 @@ class LivePlayerHolder(
         healthyReported = false
         error = null
         isBuffering = true
+        p.volume = if (currentMuted) 0f else 1f
         p.setMediaItem(MediaItem.fromUri(url))
         p.prepare()
         p.playWhenReady = true
@@ -273,6 +277,7 @@ class LivePlayerHolder(
                 if (useEffects) {
                     runCatching { setVideoEffects(enhanceEffects(isTvDevice)) }
                 }
+                volume = if (currentMuted) 0f else 1f
                 setMediaItem(MediaItem.fromUri(url))
                 prepare()
                 playWhenReady = true

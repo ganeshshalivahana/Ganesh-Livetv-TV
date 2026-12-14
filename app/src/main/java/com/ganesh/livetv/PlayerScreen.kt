@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -113,6 +116,8 @@ fun PlayerScreen(
     enhanceEnabled: Boolean,
     onEnhanceChange: (Boolean) -> Unit,
     epgProgrammes: List<Programme> = emptyList(),
+    reminderKeys: Set<String> = emptySet(),
+    onToggleReminder: (Channel, Programme) -> Unit = { _, _ -> },
     holder: LivePlayerHolder,
     isTv: Boolean = false,
     allChannels: List<Channel> = emptyList(),
@@ -219,15 +224,27 @@ fun PlayerScreen(
 
     BackHandler {
         when {
+            // First Back hides the controls/EPG panel; second Back leaves.
+            controlsVisible && isFullscreen -> {
+                controlsVisible = false
+                if (isTv) {
+                    try {
+                        boxFocusRequester.requestFocus()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
             isTv -> onExitPlayer()
             isFullscreen -> setFullscreen(false)
             else -> onBack()
         }
     }
 
-    // Auto-hide controls a few seconds after they appear (while playing cleanly).
-    LaunchedEffect(controlsVisible, isPlaying, error) {
-        if (controlsVisible && isPlaying && error == null) {
+    // Auto-hide controls a few seconds after they appear (while playing
+    // cleanly). In fullscreen they stay until Back/tap so the EPG panel
+    // can be browsed with the remote.
+    LaunchedEffect(controlsVisible, isPlaying, error, isFullscreen) {
+        if (controlsVisible && isPlaying && error == null && !isFullscreen) {
             delay(3_500)
             controlsVisible = false
         }
@@ -487,11 +504,163 @@ fun PlayerScreen(
                 }
             }
 
+            // EPG panel inside the fullscreen controls (shown with OK):
+            // Now/Next plus today's upcoming programmes. Rows are focusable
+            // so the TV remote can scroll them; OK toggles a reminder bell.
+            if (controlsVisible && isFullscreen) {
+                val upcoming = remember(channel.id, epgProgrammes, tickMs) {
+                    epgProgrammes.filter { it.startMs > tickMs }.take(24)
+                }
+                Column(
+                    Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)
+                        .width(if (isTv) 384.dp else 320.dp)
+                        .fillMaxHeight(0.88f)
+                        .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChannelLogoTile(channel, size = 38.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                channel.name,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("Programme Guide", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (nowProgramme != null) {
+                        Text(
+                            "NOW · till ${Epg.formatTime(nowProgramme.endMs)}",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            nowProgramme.title,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val span = (nowProgramme.endMs - nowProgramme.startMs).coerceAtLeast(1L)
+                        val frac = ((tickMs - nowProgramme.startMs).toFloat() / span).coerceIn(0f, 1f)
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { frac },
+                            color = Accent,
+                            trackColor = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                        )
+                    } else {
+                        Text(
+                            "No programme guide for this channel right now.",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                    if (nextProgramme != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Next · ${Epg.formatTime(nextProgramme.startMs)} — ${nextProgramme.title}",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.16f)))
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "UPCOMING",
+                        color = Accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    if (upcoming.isEmpty()) {
+                        Text(
+                            if (nowProgramme == null) "Guide data will appear here when available." else "No more programmes listed today.",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 13.sp,
+                        )
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(upcoming, key = { "${it.startMs}|${it.title}" }) { programme ->
+                                var rowFocused by remember(programme.startMs, programme.title) { mutableStateOf(false) }
+                                val reminded = "${channel.id}|${programme.startMs}|${android.net.Uri.encode(programme.title)}" in reminderKeys
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .onFocusChanged { rowFocused = it.isFocused }
+                                        .then(
+                                            if (rowFocused) {
+                                                Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp))
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (rowFocused) Accent.copy(alpha = 0.18f)
+                                            else Color.White.copy(alpha = 0.04f),
+                                        )
+                                        .clickable { onToggleReminder(channel, programme) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.width(62.dp)) {
+                                        Text(
+                                            Epg.formatTime(programme.startMs),
+                                            color = if (rowFocused) Accent else Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                        Text(Epg.formatTime(programme.endMs), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    Text(
+                                        programme.title,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        if (reminded) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                                        contentDescription = if (reminded) "Reminder on" else "Set reminder",
+                                        tint = if (reminded) Accent else Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            "Tap / OK a programme to set or clear its reminder",
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+
             if (numberBuffer.isNotEmpty()) {
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.7f))
+                        .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
                         .padding(horizontal = 22.dp, vertical = 10.dp),
                 ) {
                     Text(
@@ -692,14 +861,7 @@ private fun CircleIconButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    IconButton(
-        onClick = onClick,
-        modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
-            .then(if (focused) Modifier.border(2.dp, Accent, CircleShape) else Modifier)
-            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-    ) {
+    GlassCircleButton(onClick = onClick, modifier = modifier, size = 48.dp) {
         content()
     }
 }

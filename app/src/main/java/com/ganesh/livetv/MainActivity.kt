@@ -220,11 +220,9 @@ private fun GaneshLiveTvApp(
     var playQueue by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
-    val gridFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val railFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    var autoFocusDone by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
+    var remindersTick by remember { mutableStateOf(0) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -332,34 +330,6 @@ private fun GaneshLiveTvApp(
         loadBuiltIn()
     }
 
-    // On TV, land focus on the first visible channel card (rail if present,
-    // else grid) — not the search field, which traps D-pad down keys and
-    // pops the keyboard. Retries until the target is composed/attached.
-    LaunchedEffect(isTv, channels.isNotEmpty()) {
-        if (isTv && channels.isNotEmpty()) {
-            repeat(20) {
-                if (autoFocusDone) return@LaunchedEffect
-                val ok = try {
-                    railFocusRequester.requestFocus()
-                    true
-                } catch (_: Exception) {
-                    try {
-                        gridFocusRequester.requestFocus()
-                        true
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-                if (ok) {
-                    autoFocusDone = true
-                    keyboardController?.hide()
-                    return@LaunchedEffect
-                }
-                delay(700)
-            }
-        }
-    }
-
     // EPG: show cache instantly; refresh (download+parse) deferred on TV so
     // first navigation/playback on slow boxes isn't fighting the parser.
     LaunchedEffect(channels) {
@@ -417,6 +387,18 @@ private fun GaneshLiveTvApp(
         refreshFavoritesWidget()
     }
 
+    fun toggleProgrammeReminder(channel: Channel, programme: Programme) {
+        val key = store.reminderKey(channel.id, programme.startMs, programme.title)
+        if (key in store.reminders()) {
+            store.setReminder(key, false)
+            ReminderScheduler.cancel(context, channel.id, channel.name, programme.title, programme.startMs)
+        } else {
+            store.setReminder(key, true)
+            ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)
+        }
+        remindersTick++
+    }
+
     // Deep links from shortcuts / widgets / reminders.
     LaunchedEffect(channels, pendingOpenChannel) {
         val id = pendingOpenChannel ?: return@LaunchedEffect
@@ -446,6 +428,7 @@ private fun GaneshLiveTvApp(
         }
     }
 
+    val reminderKeysNow = remember(remindersTick) { store.reminders() }
     val currentPlaying = playing
     if (currentPlaying != null) {
         // If the playlist changed under the player, fall back to the same-id channel.
@@ -462,6 +445,8 @@ private fun GaneshLiveTvApp(
             },
             onChannelChange = { play(it, playQueue) },
             epgProgrammes = epg[resolved.id].orEmpty(),
+            reminderKeys = reminderKeysNow,
+            onToggleReminder = ::toggleProgrammeReminder,
             holder = holder,
             isTv = isTv,
             allChannels = channels,
@@ -507,184 +492,29 @@ private fun GaneshLiveTvApp(
             brokenIds = brokenIds,
             recents = recents,
             epg = epg,
+            holder = holder,
             onPlay = { ch, queue -> play(ch, queue) },
             onOpenGuide = { showGuide = true },
             onOpenTheme = { showThemeDialog = true },
+            onToggleFavorite = { toggleFavorite(it) },
         )
+
     } else {
-    Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color(0xFF0D1320), Bg, Color(0xFF090D14))),
-        ),
-    ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(44.dp))
-
-            // Header
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(AccentRed),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Ganesh Live TV", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (channels.isEmpty()) "Live channels" else
-                            "${channels.size} channels · ${groups.size} groups" +
-                                if (isCustom) " · your playlist" else " · built-in playlist",
-                        color = TextMuted, fontSize = 13.sp,
-                    )
-                }
-                var paletteFocused by remember { mutableStateOf(false) }
-                IconButton(
-                    onClick = { showThemeDialog = true },
-                    modifier = Modifier
-                        .onFocusChanged { paletteFocused = it.isFocused }
-                        .then(if (paletteFocused) Modifier.border(2.dp, Accent, CircleShape) else Modifier),
-                ) {
-                    Icon(Icons.Filled.Palette, contentDescription = "Theme accent", tint = Accent)
-                }
-                var guideFocused by remember { mutableStateOf(false) }
-                IconButton(
-                    onClick = { showGuide = true },
-                    modifier = Modifier
-                        .onFocusChanged { guideFocused = it.isFocused }
-                        .then(if (guideFocused) Modifier.border(2.dp, Accent, CircleShape) else Modifier),
-                ) {
-                    Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary)
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            // Search
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search channels", color = TextMuted) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = TextMuted) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = TextMuted)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = SurfaceCard,
-                    unfocusedContainerColor = SurfaceCard,
-                    focusedBorderColor = OutlineSoft,
-                    unfocusedBorderColor = OutlineSoft,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                    cursorColor = Accent,
-                ),
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // Import actions
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("*/*")) },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open .m3u", color = TextPrimary)
-                }
-                OutlinedButton(
-                    onClick = { showUrlDialog = true },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add URL", color = TextPrimary)
-                }
-                if (isCustom) {
-                    TextButton(onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { File(context.filesDir, CUSTOM_PLAYLIST).delete() }
-                            loadBuiltIn()
-                            toast("Back to the built-in playlist")
-                        }
-                    }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Accent)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Built-in", color = Accent)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Group chips
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GroupChip(GROUP_ALL, channels.size, selectedGroup == GROUP_ALL) { selectedGroup = GROUP_ALL }
-                GroupChip(GROUP_FAVORITES, favorites.size, selectedGroup == GROUP_FAVORITES) { selectedGroup = GROUP_FAVORITES }
-                if (recents.isNotEmpty()) {
-                    GroupChip(GROUP_RECENT, recents.size, selectedGroup == GROUP_RECENT) { selectedGroup = GROUP_RECENT }
-                }
-                groups.forEach { group ->
-                    GroupChip(group, groupCounts[group] ?: 0, selectedGroup == group) { selectedGroup = group }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "${displayed.size} channel${if (displayed.size == 1) "" else "s"}" +
-                    if (selectedGroup == GROUP_ALL) "" else " in $selectedGroup",
-                color = TextMuted, fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-
-            if (selectedGroup == GROUP_ALL && query.isBlank() && !loading && loadError == null) {
-                val byId = channels.associateBy { it.id }
-                val continueChannels = recents.mapNotNull { byId[it] }
-                if (continueChannels.isNotEmpty()) {
-                    RailSection(
-                        "Continue Watching",
-                        continueChannels,
-                        firstItemModifier = Modifier
-                            .focusRequester(railFocusRequester)
-                            .onPlaced {
-                                if (isTv && !autoFocusDone) {
-                                    try {
-                                        railFocusRequester.requestFocus()
-                                        autoFocusDone = true
-                                        keyboardController?.hide()
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                            },
-                    ) { play(it, channels) }
-                }
-                val favChannels = channels.filter { it.id in favorites }
-                if (favChannels.isNotEmpty()) {
-                    RailSection("Favorites", favChannels) { play(it, channels) }
-                }
-            }
-
-            when {
-                loading -> {
+    Box(Modifier.fillMaxSize()) {
+        when {
+            loading -> {
+                GlassAmbientBackground(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = Accent)
                             Spacer(Modifier.height(12.dp))
-                            Text("Loading channels…", color = TextMuted)
+                            Text("Loading channels\u2026", color = TextMuted)
                         }
                     }
                 }
-                loadError != null -> {
+            }
+            loadError != null -> {
+                GlassAmbientBackground(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(loadError!!, color = TextPrimary, fontSize = 16.sp)
@@ -693,128 +523,79 @@ private fun GaneshLiveTvApp(
                         }
                     }
                 }
-                displayed.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                when {
-                                    selectedGroup == GROUP_FAVORITES -> "No favorites yet"
-                                    selectedGroup == GROUP_RECENT -> "Nothing watched yet"
-                                    query.isNotBlank() -> "No results for “$query”"
-                                    else -> "No channels"
-                                },
-                                color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                when {
-                                    selectedGroup == GROUP_FAVORITES -> "Tap the star on any channel to favorite it."
-                                    selectedGroup == GROUP_RECENT -> "Channels you play will appear here."
-                                    else -> "Try a different search or group."
-                                },
-                                color = TextMuted, fontSize = 14.sp,
-                            )
-                            if (query.isNotEmpty()) {
-                                Spacer(Modifier.height(12.dp))
-                                TextButton(onClick = { query = "" }) { Text("Clear search", color = Accent) }
+            }
+            else -> {
+                SplitBrowseHome(
+                    listChannels = displayed,
+                    allChannels = channels,
+                    epg = epg,
+                    favorites = favorites,
+                    healthyIds = healthyIds,
+                    brokenIds = brokenIds,
+                    holder = holder,
+                    isTv = false,
+                    subtitle = if (channels.isEmpty()) "Live channels" else "${channels.size} channels \u00b7 ${groups.size} groups" + if (isCustom) " \u00b7 your playlist" else " \u00b7 built-in playlist",
+                    searchEnabled = true,
+                    query = query,
+                    onQueryChange = { query = it },
+                    onToggleFavorite = { toggleFavorite(it) },
+                    onWatch = { ch, queue -> play(ch, queue) },
+                    onOpenGuide = { showGuide = true },
+                    onOpenTheme = { showThemeDialog = true },
+                    headerActions = {
+                        IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = "Open playlist file", tint = Accent)
+                        }
+                        IconButton(onClick = { showUrlDialog = true }) {
+                            Icon(Icons.Filled.Link, contentDescription = "Add playlist URL", tint = Accent)
+                        }
+                        if (isCustom) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { File(context.filesDir, CUSTOM_PLAYLIST).delete() }
+                                    loadBuiltIn()
+                                    toast("Back to the built-in playlist")
+                                }
+                            }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Reset to built-in playlist", tint = Accent)
                             }
                         }
-                    }
-                }
-                else -> {
-                    val gridCols = if (isTv || LocalConfiguration.current.screenWidthDp >= 720) 4 else 2
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(gridCols),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 28.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        itemsIndexed(displayed, key = { _, item -> item.id }) { index, channel ->
-                            ChannelCard(
-                                channel = channel,
-                                isFavorite = channel.id in favorites,
-                                programmes = epg[channel.id].orEmpty(),
-                                healthy = channel.id in healthyIds,
-                                broken = channel.id in brokenIds,
-                                modifier = if (index == 0) {
-                                    Modifier
-                                        .focusRequester(gridFocusRequester)
-                                        .onPlaced {
-                                            if (isTv && !autoFocusDone) {
-                                                try {
-                                                    gridFocusRequester.requestFocus()
-                                                    autoFocusDone = true
-                                                    keyboardController?.hide()
-                                                } catch (_: Exception) {
-                                                }
-                                            }
-                                        }
-                                } else {
-                                    Modifier
-                                },
-                                onToggleFavorite = { toggleFavorite(channel) },
-                                onClick = { play(channel, displayed) },
-                            )
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
 
-        // Mini-player bar: playback continues while browsing the guide.
+        // Mini-player bar: playback continues while browsing.
         val mini = miniChannel
         if (mini != null && holder.channel?.id == mini.id) {
             val miniNow = Epg.nowAndNext(epg[mini.id].orEmpty(), System.currentTimeMillis()).first
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SurfaceCard,
-                modifier = Modifier.align(Alignment.BottomCenter)
+            Row(
+                Modifier.align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .clickable { playing = mini },
+                    .liquidGlass(RoundedCornerShape(20.dp), elevated = true)
+                    .clickable { playing = mini }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChannelLogoTile(mini, size = 44.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            mini.name,
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            miniNow?.title ?: mini.group,
-                            color = TextMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(onClick = { holder.togglePlay() }) {
-                        Icon(
-                            if (holder.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = "Play or pause",
-                            tint = Accent,
-                        )
-                    }
-                    IconButton(onClick = {
-                        holder.stop()
-                        miniChannel = null
-                    }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Stop", tint = TextMuted)
-                    }
+                ChannelLogoTile(mini, size = 44.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(mini.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(miniNow?.title ?: mini.group, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { holder.togglePlay() }) {
+                    Icon(if (holder.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play or pause", tint = Accent)
+                }
+                IconButton(onClick = {
+                    holder.stop()
+                    miniChannel = null
+                }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Stop", tint = TextMuted)
                 }
             }
         }
     }
-
     }
 
     if (showThemeDialog) {
@@ -897,198 +678,6 @@ private fun GaneshLiveTvApp(
                 TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") }
             },
         )
-    }
-}
-
-@Composable
-private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) Accent else SurfaceCard
-    val fg = if (selected) Color(0xFF1A1405) else TextPrimary
-    var chipFocused by remember { mutableStateOf(false) }
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-            .onFocusChanged { chipFocused = it.isFocused }
-            .then(if (chipFocused) Modifier.border(2.dp, Accent, RoundedCornerShape(999.dp)) else Modifier)
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (label == GROUP_FAVORITES) {
-                Icon(
-                    if (selected) Icons.Filled.Star else Icons.Filled.StarBorder,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-            }
-            Text(label, color = fg, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "$count",
-                color = if (selected) fg.copy(alpha = 0.75f) else TextMuted,
-                fontSize = 12.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun RailSection(
-    title: String,
-    items: List<Channel>,
-    firstItemModifier: Modifier = Modifier,
-    onClick: (Channel) -> Unit,
-) {
-    Text(
-        title,
-        color = TextPrimary,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
-    )
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        itemsIndexed(items, key = { _, item -> item.id }) { index, ch ->
-            var focused by remember(ch.id) { mutableStateOf(false) }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = SurfaceCard,
-                modifier = Modifier.width(104.dp)
-                    .then(if (index == 0) firstItemModifier else Modifier)
-                    .onFocusChanged { focused = it.isFocused }
-                    .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
-                    .clickable { onClick(ch) },
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    ChannelLogoTile(ch, size = 84.dp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        ch.name,
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        minLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-}
-
-@Composable
-private fun ChannelCard(
-    channel: Channel,
-    isFavorite: Boolean,
-    programmes: List<Programme> = emptyList(),
-    healthy: Boolean = false,
-    broken: Boolean = false,
-    modifier: Modifier = Modifier,
-    onToggleFavorite: () -> Unit,
-    onClick: () -> Unit,
-) {
-    val (nowProgramme, _) = remember(channel.id, programmes) {
-        Epg.nowAndNext(programmes, System.currentTimeMillis())
-    }
-    var focused by remember { mutableStateOf(false) }
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = SurfaceCard,
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .onFocusChanged { focused = it.isFocused }
-            .then(
-                if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(18.dp)) else Modifier,
-            ),
-    ) {
-        Column {
-            Box {
-                val logo = rememberLogoBitmap(channel.logoUrl)
-                Box(
-                    Modifier.fillMaxWidth().height(86.dp).padding(10.dp)
-                        .clip(RoundedCornerShape(12.dp)).background(Color(0xFFF4F6F9)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (logo != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = logo,
-                            contentDescription = channel.name,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(6.dp),
-                        )
-                    } else {
-                        Text(
-                            channel.name.take(1).uppercase(),
-                            color = Color(0xFF27334A),
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(14.dp).size(32.dp)
-                        .clip(CircleShape).background(Color.Black.copy(alpha = 0.5f))
-                        .clickable(onClick = onToggleFavorite),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                        contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-                        tint = if (isFavorite) Accent else Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                if (healthy || broken) {
-                    Box(
-                        Modifier.align(Alignment.TopStart).padding(14.dp).size(12.dp)
-                            .clip(CircleShape)
-                            .background(if (healthy) Color(0xFF3ECF8E) else AccentRed)
-                            .border(2.dp, Color.White, CircleShape),
-                    )
-                }
-            }
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(
-                    channel.name,
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    minLines = 2,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(channel.group, color = TextMuted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
-                    if (channel.quality.isNotBlank()) {
-                        Text(
-                            channel.quality,
-                            color = Accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.background(SurfaceHover, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                if (nowProgramme != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "▶ ${nowProgramme.title} · till ${Epg.formatTime(nowProgramme.endMs)}",
-                        color = Accent,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
     }
 }
 
