@@ -30,6 +30,10 @@ object M3uParser {
 
     fun parse(text: String): List<Channel> {
         val out = mutableListOf<Channel>()
+        // Playlists often repeat a tvg-id for several feeds of one channel.
+        // Channel ids must be unique (LazyColumn keys, favorites), so later
+        // duplicates get a "#2", "#3"... suffix instead of crashing.
+        val seenIds = mutableSetOf<String>()
         var pending: Pending? = null
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
@@ -51,7 +55,14 @@ object M3uParser {
                     // First non-directive line after an EXTINF is the stream URL.
                     val p = pending
                     if (p != null) {
-                        out += p.toChannel(line)
+                        val parsed = p.toChannel(line)
+                        var uniqueId = parsed.id
+                        var suffix = 2
+                        while (!seenIds.add(uniqueId)) {
+                            uniqueId = "${parsed.id}#$suffix"
+                            suffix++
+                        }
+                        out += if (uniqueId == parsed.id) parsed else parsed.copy(id = uniqueId)
                         pending = null
                     }
                     // Bare URLs with no EXTINF are skipped: they have no name/group/logo.
