@@ -252,7 +252,6 @@ private fun TvChip(label: String, count: Int, selected: Boolean, onClick: () -> 
             .onFocusChanged { focused = it.isFocused }
             .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(999.dp)) else Modifier)
             .clip(RoundedCornerShape(999.dp))
-            .focusable()
             .clickable(onClick = onClick),
     ) {
         Row(
@@ -311,7 +310,8 @@ private fun TvChannelCard(
                     Modifier
                 },
             )
-            .focusable()
+            // NOTE: no explicit .focusable() here — clickable() is already
+            // focusable, and a second focusable node swallows D-pad Centre.
             .clickable(onClick = onClick),
     ) {
         Column(Modifier.padding(10.dp)) {
