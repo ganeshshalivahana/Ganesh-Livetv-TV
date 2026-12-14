@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ganesh Live TV</string>
+    <string name="shortcut_favorites_short">Favorites</string>
+    <string name="shortcut_favorites_long">Open Favorites</string>
+    <string name="shortcut_etv_short">ETV Telugu</string>
+    <string name="shortcut_etv_long">Watch ETV Telugu</string>
 </resources>

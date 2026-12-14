@@ -150,6 +150,29 @@ WebView player screen, and guide badge all deleted. Sun Gemini TV
   current programmes; ETV Telugu player shows Raadha Manoharam with
   progress and Next: Mounaporatam.
 
+## Round 8 — premium pack (2026-12-14)
+
+- **Shared player holder + mini-player:** playback continues in a bottom
+  mini bar (play/pause/close, tap to expand) while browsing the guide.
+- **Sleep timer** (player dialog, 15–90 min) and **audio-only mode**
+  (video surface cleared, logo placeholder) in player controls.
+- **Auto-fallback streams:** per-channel backup URLs
+  (`STREAM_FALLBACKS` in LivePlayerHolder) tried automatically on
+  playback error; **health dots** on guide cards (green = played OK
+  recently, red = last attempt failed), persisted in Store.
+- **Full TV Guide screen** (header clock icon): today's programmes per
+  channel as chips, programme-title search across channels, bell
+  reminders (alarm 5 min before start → notification deep-links to the
+  channel; POST_NOTIFICATIONS requested on first use).
+- **Premium home:** Continue Watching + Favorites rails on the All tab.
+- **Theme packs:** 5 accent themes (palette icon in header, persisted).
+- **Widgets & shortcuts:** Favorites home-screen widget (updates on
+  favorite toggle) + launcher shortcuts (Favorites, ETV Telugu).
+- **TV mode:** leanback/UiMode detection → larger font scale, 4-column
+  guide on wide screens, focus ring on focused cards; D-pad navigable
+  via standard Compose focus (verified install path on BC-313 TV box
+  over Wi-Fi ADB; D-pad traversal itself is standard focus behaviour).
+
 ## Notes / limits
 
 - Stream availability is whatever the playlist points at — dead or

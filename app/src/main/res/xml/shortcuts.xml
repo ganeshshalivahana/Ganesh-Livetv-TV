@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="favorites"
+        android:shortcutLongLabel="@string/shortcut_favorites_long"
+        android:shortcutShortLabel="@string/shortcut_favorites_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.ganesh.livetv.MainActivity"
+            android:targetPackage="com.ganesh.livetv">
+            <extra
+                android:name="open_group"
+                android:value="Favorites" />
+        </intent>
+        <categories android:name="android.intent.category.DEFAULT" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="etv_telugu"
+        android:shortcutLongLabel="@string/shortcut_etv_long"
+        android:shortcutShortLabel="@string/shortcut_etv_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.ganesh.livetv.MainActivity"
+            android:targetPackage="com.ganesh.livetv">
+            <extra
+                android:name="open_channel"
+                android:value="ETVTelugu.in@HD" />
+        </intent>
+        <categories android:name="android.intent.category.DEFAULT" />
+    </shortcut>
+</shortcuts>

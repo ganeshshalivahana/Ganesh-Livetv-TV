@@ -223,7 +223,9 @@ object Epg {
         val dayAgo = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
         val dayAhead = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(3)
         val trimmed = result.mapValues { (_, list) ->
-            list.filter { it.endMs > dayAgo && it.startMs < dayAhead }.sortedBy { it.startMs }
+            list.filter { it.endMs > dayAgo && it.startMs < dayAhead }
+                .distinctBy { Triple(it.title, it.startMs, it.endMs) }
+                .sortedBy { it.startMs }
         }.filterValues { it.isNotEmpty() }
         return trimmed
     }

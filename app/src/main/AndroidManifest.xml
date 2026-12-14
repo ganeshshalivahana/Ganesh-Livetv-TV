@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Some playlist streams are http:// only; cleartext is allowed for the
          stream hosts the user plays (see network_security_config). -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -31,6 +32,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
 
             <!-- Open a .m3u/.m3u8 playlist file with this app -->
             <intent-filter>
@@ -57,5 +61,21 @@
                 <data android:pathPattern=".*\\.m3u8" android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".FavoritesWidgetProvider"
+            android:exported="true"
+            android:label="Ganesh Favorites">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_favorites_info" />
+        </receiver>
     </application>
 </manifest>

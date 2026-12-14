@@ -63,6 +63,13 @@ class Store(context: Context) {
     fun reminderKey(channelId: String, startMs: Long, title: String): String =
         "$channelId|$startMs|${Uri.encode(title)}"
 
+    /** Favorite channel names for the home-screen widget. */
+    fun setWidgetNames(names: List<String>) {
+        prefs.edit().putString(KEY_WIDGET_NAMES, names.joinToString("\n")).apply()
+    }
+
+    fun widgetNames(): String = prefs.getString(KEY_WIDGET_NAMES, "").orEmpty()
+
     /** HD-enhance (Lanczos upscale + contrast) preference. Default ON; the
      *  player auto-disables it for a channel if processing ever fails. */
     fun enhanceEnabled(): Boolean = prefs.getBoolean(KEY_ENHANCE, true)
@@ -79,6 +86,7 @@ class Store(context: Context) {
         private const val KEY_BROKEN = "broken_ids"
         private const val KEY_ACCENT = "accent_name"
         private const val KEY_REMINDERS = "reminders"
+        private const val KEY_WIDGET_NAMES = "widget_names"
         private const val MAX_RECENTS = 24
     }
 }

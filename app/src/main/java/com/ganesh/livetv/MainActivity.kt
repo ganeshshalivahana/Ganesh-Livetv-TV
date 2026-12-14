@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +41,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -54,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,7 +71,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,17 +90,35 @@ import java.net.URL
 class MainActivity : ComponentActivity() {
 
     private var externalPlaylistUri by mutableStateOf<Uri?>(null)
+    private var pendingOpenChannel by mutableStateOf<String?>(null)
+    private var pendingOpenGroup by mutableStateOf<String?>(null)
+    private var isTv: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        isTv = detectTv()
         externalPlaylistUri = intent?.data?.takeIf { isPlaylistIntent(intent) }
+        readOpenExtras(intent)
         setContent {
             GaneshLiveTvTheme {
-                GaneshLiveTvApp(
-                    externalPlaylistUri = externalPlaylistUri,
-                    onExternalPlaylistConsumed = { externalPlaylistUri = null },
-                )
+                val density = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(
+                        density.density,
+                        if (isTv) 1.18f else density.fontScale,
+                    ),
+                ) {
+                    GaneshLiveTvApp(
+                        externalPlaylistUri = externalPlaylistUri,
+                        onExternalPlaylistConsumed = { externalPlaylistUri = null },
+                        pendingOpenChannel = pendingOpenChannel,
+                        onConsumePendingChannel = { pendingOpenChannel = null },
+                        pendingOpenGroup = pendingOpenGroup,
+                        onConsumePendingGroup = { pendingOpenGroup = null },
+                        isTv = isTv,
+                    )
+                }
             }
         }
     }
@@ -102,6 +129,19 @@ class MainActivity : ComponentActivity() {
         if (isPlaylistIntent(intent)) {
             externalPlaylistUri = intent.data
         }
+        readOpenExtras(intent)
+    }
+
+    private fun readOpenExtras(intent: Intent?) {
+        pendingOpenChannel = intent?.getStringExtra("open_channel")
+        pendingOpenGroup = intent?.getStringExtra("open_group")
+    }
+
+    private fun detectTv(): Boolean {
+        val uiMode = getSystemService(android.app.UiModeManager::class.java)
+            ?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        val leanback = packageManager.hasSystemFeature("android.software.leanback")
+        return uiMode || leanback
     }
 
     private fun isPlaylistIntent(intent: Intent): Boolean {
@@ -126,6 +166,11 @@ private const val MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
 private fun GaneshLiveTvApp(
     externalPlaylistUri: Uri?,
     onExternalPlaylistConsumed: () -> Unit,
+    pendingOpenChannel: String? = null,
+    onConsumePendingChannel: () -> Unit = {},
+    pendingOpenGroup: String? = null,
+    onConsumePendingGroup: () -> Unit = {},
+    isTv: Boolean = false,
 ) {
     val context = LocalContext.current
     val store = remember { Store(context) }
@@ -168,6 +213,9 @@ private fun GaneshLiveTvApp(
     var playing by remember { mutableStateOf<Channel?>(null) }
     var playQueue by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var showUrlDialog by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var accentName by remember { mutableStateOf(store.accentName()) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -270,7 +318,10 @@ private fun GaneshLiveTvApp(
         }
     }
 
-    LaunchedEffect(Unit) { loadBuiltIn() }
+    LaunchedEffect(Unit) {
+        Accent = AccentPacks.firstOrNull { it.first == accentName }?.second ?: Accent
+        loadBuiltIn()
+    }
 
     // EPG: load fresh cache instantly, refresh in background when stale.
     LaunchedEffect(channels) {
@@ -300,8 +351,40 @@ private fun GaneshLiveTvApp(
         recents = store.pushRecent(channel.id)
     }
 
+    fun refreshFavoritesWidget() {
+        val names = channels.filter { it.id in favorites }.take(6).map { it.name }
+        store.setWidgetNames(names)
+        try {
+            val mgr = android.appwidget.AppWidgetManager.getInstance(context)
+            val ids = mgr.getAppWidgetIds(
+                android.content.ComponentName(context, FavoritesWidgetProvider::class.java),
+            )
+            if (ids.isNotEmpty()) {
+                val update = Intent(context, FavoritesWidgetProvider::class.java).apply {
+                    action = android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                }
+                context.sendBroadcast(update)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun toggleFavorite(channel: Channel) {
         favorites = store.setFavorite(channel.id, channel.id !in favorites)
+        refreshFavoritesWidget()
+    }
+
+    // Deep links from shortcuts / widgets / reminders.
+    LaunchedEffect(channels, pendingOpenChannel) {
+        val id = pendingOpenChannel ?: return@LaunchedEffect
+        channels.firstOrNull { it.id == id }?.let { play(it, channels) }
+        onConsumePendingChannel()
+    }
+    LaunchedEffect(pendingOpenGroup) {
+        val group = pendingOpenGroup ?: return@LaunchedEffect
+        selectedGroup = group
+        onConsumePendingGroup()
     }
 
     val groups = remember(channels) { channels.map { it.group }.distinct() }
@@ -347,6 +430,20 @@ private fun GaneshLiveTvApp(
         return
     }
 
+    if (showGuide) {
+        GuideScreen(
+            channels = channels,
+            epg = epg,
+            store = store,
+            onBack = { showGuide = false },
+            onPlay = { ch ->
+                showGuide = false
+                play(ch, channels)
+            },
+        )
+        return
+    }
+
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
 
     Box(
@@ -374,6 +471,12 @@ private fun GaneshLiveTvApp(
                                 if (isCustom) " · your playlist" else " · built-in playlist",
                         color = TextMuted, fontSize = 13.sp,
                     )
+                }
+                IconButton(onClick = { showThemeDialog = true }) {
+                    Icon(Icons.Filled.Palette, contentDescription = "Theme accent", tint = Accent)
+                }
+                IconButton(onClick = { showGuide = true }) {
+                    Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary)
                 }
             }
 
@@ -466,6 +569,18 @@ private fun GaneshLiveTvApp(
             )
             Spacer(Modifier.height(8.dp))
 
+            if (selectedGroup == GROUP_ALL && query.isBlank() && !loading && loadError == null) {
+                val byId = channels.associateBy { it.id }
+                val continueChannels = recents.mapNotNull { byId[it] }
+                if (continueChannels.isNotEmpty()) {
+                    RailSection("Continue Watching", continueChannels) { play(it, channels) }
+                }
+                val favChannels = channels.filter { it.id in favorites }
+                if (favChannels.isNotEmpty()) {
+                    RailSection("Favorites", favChannels) { play(it, channels) }
+                }
+            }
+
             when {
                 loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -514,8 +629,9 @@ private fun GaneshLiveTvApp(
                     }
                 }
                 else -> {
+                    val gridCols = if (isTv || LocalConfiguration.current.screenWidthDp >= 720) 4 else 2
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(gridCols),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 28.dp),
@@ -588,6 +704,49 @@ private fun GaneshLiveTvApp(
                 }
             }
         }
+    }
+
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            title = { Text("Theme accent") },
+            text = {
+                Column {
+                    AccentPacks.forEach { (name, color) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    Accent = color
+                                    accentName = name
+                                    store.setAccentName(name)
+                                    showThemeDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(22.dp).clip(CircleShape).background(color),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                name,
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (accentName == name) {
+                                Text("✓", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showThemeDialog = false }) { Text("Close") }
+            },
+        )
     }
 
     if (showUrlDialog) {
@@ -664,6 +823,41 @@ private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () 
 }
 
 @Composable
+private fun RailSection(title: String, items: List<Channel>, onClick: (Channel) -> Unit) {
+    Text(
+        title,
+        color = TextPrimary,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(items, key = { it.id }) { ch ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SurfaceCard,
+                modifier = Modifier.width(104.dp).clickable { onClick(ch) },
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    ChannelLogoTile(ch, size = 84.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        ch.name,
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        minLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
+@Composable
 private fun ChannelCard(
     channel: Channel,
     isFavorite: Boolean,
@@ -676,10 +870,16 @@ private fun ChannelCard(
     val (nowProgramme, _) = remember(channel.id, programmes) {
         Epg.nowAndNext(programmes, System.currentTimeMillis())
     }
+    var focused by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = SurfaceCard,
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .onFocusChanged { focused = it.isFocused }
+            .then(
+                if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(18.dp)) else Modifier,
+            ),
     ) {
         Column {
             Box {
