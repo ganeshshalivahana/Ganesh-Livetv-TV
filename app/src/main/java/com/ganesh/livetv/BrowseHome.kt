@@ -1,8 +1,5 @@
 package com.ganesh.livetv
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,7 +52,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -74,8 +70,8 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
 /**
- * Split home: all channels as a single list on the left, a live (muted)
- * preview of the focused/tapped channel on the right. No filter chips or
+ * Split home: all channels as a single list on the left, a live preview
+ * (with sound) of the focused/tapped channel on the right. No filter chips or
  * section rows. On TV, moving D-pad focus changes the preview and Centre
  * opens the channel full-screen; digit entry jumps by channel number.
  * On narrow portrait phones the preview sits above the list instead.
@@ -110,12 +106,17 @@ fun SplitBrowseHome(
     val previewChannel = listChannels.firstOrNull { it.id == previewId }
         ?: listChannels.firstOrNull()
 
-    // Debounced muted preview playback of the focused/tapped channel.
+    // Preview playback of the focused/tapped channel WITH SOUND. Debounced
+    // to ~0.9s so fast Down-key surfing flies through the list instantly —
+    // intermediate channels never start loading; only the channel where
+    // focus settles actually switches the stream.
     LaunchedEffect(previewChannel?.id) {
         val ch = previewChannel ?: return@LaunchedEffect
-        delay(300)
+        delay(900)
         if (holder.channel?.id != ch.id) {
-            holder.play(ch, muted = true)
+            holder.play(ch, muted = false)
+        } else {
+            holder.setMuted(false)
         }
     }
 
@@ -356,6 +357,12 @@ private fun ChannelListPane(
     val numberById = remember(allChannels) {
         allChannels.mapIndexed { index, ch -> ch.id to (index + 1) }.toMap()
     }
+    // One pass for every row's "now playing" label (instead of sorting each
+    // row's programme list during composition on every focus change).
+    val nowTitles = remember(epg, listChannels) {
+        val now = System.currentTimeMillis()
+        listChannels.associate { it.id to Epg.nowAndNext(epg[it.id].orEmpty(), now).first }
+    }
     Column(
         modifier
             .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
@@ -383,20 +390,15 @@ private fun ChannelListPane(
                 Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                itemsIndexed(listChannels, key = { _, ch -> ch.id }) { index, channel ->
+                itemsIndexed(listChannels, key = { _, ch -> ch.id }, contentType = { _, _ -> "channel" }) { index, channel ->
                     var rowFocused by remember(channel.id) { mutableStateOf(false) }
                     val isPreview = channel.id == previewId
-                    val rowScale by animateFloatAsState(
-                        targetValue = if (rowFocused && isTv) 1.03f else 1f,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-                        label = "rowScale",
-                    )
-                    val nowProgramme = remember(channel.id, epg) {
-                        Epg.nowAndNext(epg[channel.id].orEmpty(), System.currentTimeMillis()).first
-                    }
+                    // No scale animation on rows: focus feedback is instant
+                    // (border + background only) so Down-key browsing on slow
+                    // TV hardware never waits on animation frames.
+                    val nowProgramme = nowTitles[channel.id]
                     val rowModifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
                         .then(
                             if (isTv && index == 0) {
                                 Modifier
@@ -519,12 +521,16 @@ private fun PreviewPane(
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
                 .clickable(enabled = channel != null) { onWatch() },
         ) {
-            val isThisChannel = channel != null && holder.channel?.id == channel.id
+            val loadedChannel = holder.channel
+            val isThisChannel = channel != null && loadedChannel?.id == channel.id
+            // Show whatever is actually loaded (keeps the previous channel's
+            // video on screen during a switch instead of flashing black).
+            val showVideo = holder.player != null && loadedChannel != null
             if (channel == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No channel selected", color = TextMuted, fontSize = 15.sp)
                 }
-            } else if (isThisChannel && holder.player != null) {
+            } else if (showVideo) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -574,6 +580,16 @@ private fun PreviewPane(
                         Text(channel.quality, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+            }
+            if (channel != null && !isThisChannel && showVideo) {
+                Text(
+                    "Loading ${channel.name}\\u2026",
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)
+                        .clip(RoundedCornerShape(999.dp)).background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
             if (isThisChannel && holder.isBuffering && holder.error == null) {
                 CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center).size(44.dp))

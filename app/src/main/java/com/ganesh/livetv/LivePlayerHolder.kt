@@ -117,6 +117,12 @@ class LivePlayerHolder(
         }
     }
 
+    /** Mute/unmute the already-loaded channel without restarting it. */
+    fun setMuted(muted: Boolean) {
+        currentMuted = muted
+        runCatching { player?.volume = if (muted) 0f else 1f }
+    }
+
     fun togglePlay() {
         val p = player ?: return
         if (p.isPlaying) p.pause() else p.play()
