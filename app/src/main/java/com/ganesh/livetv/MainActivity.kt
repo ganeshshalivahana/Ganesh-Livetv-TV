@@ -134,6 +134,7 @@ private fun GaneshLiveTvApp(
     var favorites by remember { mutableStateOf(store.favorites()) }
     var recents by remember { mutableStateOf(store.recents()) }
     var enhanceEnabled by remember { mutableStateOf(store.enhanceEnabled()) }
+    var epg by remember { mutableStateOf<Map<String, List<Programme>>>(emptyMap()) }
 
     var query by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf(GROUP_ALL) }
@@ -244,6 +245,13 @@ private fun GaneshLiveTvApp(
 
     LaunchedEffect(Unit) { loadBuiltIn() }
 
+    // EPG: load fresh cache instantly, refresh in background when stale.
+    LaunchedEffect(channels) {
+        if (channels.isEmpty()) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { Epg.load(context, channels) }
+        if (loaded.isNotEmpty()) epg = loaded
+    }
+
     LaunchedEffect(externalPlaylistUri) {
         val uri = externalPlaylistUri ?: return@LaunchedEffect
         loadFromUri(uri)
@@ -300,6 +308,7 @@ private fun GaneshLiveTvApp(
                 store.setEnhanceEnabled(v)
             },
             onChannelChange = { play(it, playQueue) },
+            epgProgrammes = epg[resolved.id].orEmpty(),
             onBack = { playing = null },
         )
         return
@@ -483,6 +492,7 @@ private fun GaneshLiveTvApp(
                             ChannelCard(
                                 channel = channel,
                                 isFavorite = channel.id in favorites,
+                                programmes = epg[channel.id].orEmpty(),
                                 onToggleFavorite = { toggleFavorite(channel) },
                                 onClick = { play(channel, displayed) },
                             )
@@ -570,9 +580,13 @@ private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () 
 private fun ChannelCard(
     channel: Channel,
     isFavorite: Boolean,
+    programmes: List<Programme> = emptyList(),
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val (nowProgramme, _) = remember(channel.id, programmes) {
+        Epg.nowAndNext(programmes, System.currentTimeMillis())
+    }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = SurfaceCard,
@@ -639,6 +653,16 @@ private fun ChannelCard(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
+                }
+                if (nowProgramme != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "▶ ${nowProgramme.title} · till ${Epg.formatTime(nowProgramme.endMs)}",
+                        color = Accent,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

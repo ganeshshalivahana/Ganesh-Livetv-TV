@@ -135,6 +135,21 @@ WebView player screen, and guide badge all deleted. Sun Gemini TV
   SD/HD (≤1080p); enhance sharpens/upscales presentation — it cannot
   invent detail beyond the source, and the phone panel is ~1.5K.
 
+## Round 7 — EPG programme guide (2026-12-14)
+
+- Fetches Open-EPG India guide (`open-epg.com/files/india.xml.gz`,
+  fallback `iptv-epg.org/files/epg-in.xml.gz`) at runtime, streaming-
+  parses XMLTV keeping only our channels, caches compact TSV on-device
+  (20h freshness, stale-cache fallback on network failure).
+- Matching: exact tvg-id → base id (strip `@feed`, case-insensitive)
+  → known aliases (e.g. ABN spelling) → normalized display-name.
+  Covers ~60+ of 118 channels; the rest simply show no programme line.
+- UI: guide cards show "▶ Now title · till HH:mm"; player shows
+  Now + progress bar + Next (refreshes every minute).
+- Verified on-device: ETV Telugu / Cinema / Plus / Star Maa cards show
+  current programmes; ETV Telugu player shows Raadha Manoharam with
+  progress and Next: Mounaporatam.
+
 ## Notes / limits
 
 - Stream availability is whatever the playlist points at — dead or

@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -111,6 +112,7 @@ fun PlayerScreen(
     onChannelChange: (Channel) -> Unit,
     enhanceEnabled: Boolean,
     onEnhanceChange: (Boolean) -> Unit,
+    epgProgrammes: List<Programme> = emptyList(),
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -125,6 +127,16 @@ fun PlayerScreen(
     var retryCount by remember { mutableIntStateOf(0) }
     var behindLiveRetries by remember { mutableIntStateOf(0) }
     var enhanceDropped by remember { mutableStateOf(false) }
+    var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            tickMs = System.currentTimeMillis()
+        }
+    }
+    val (nowProgramme, nextProgramme) = remember(channel.id, epgProgrammes, tickMs) {
+        Epg.nowAndNext(epgProgrammes, tickMs)
+    }
     val enhanceState by androidx.compose.runtime.rememberUpdatedState(enhanceEnabled)
 
     fun setFullscreen(value: Boolean) {
@@ -479,6 +491,34 @@ fun PlayerScreen(
                             listOf(channel.group, channel.quality).filter { it.isNotBlank() }.joinToString(" • "),
                             color = TextMuted, fontSize = 13.sp,
                         )
+                        if (nowProgramme != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "▶ ${nowProgramme.title} · till ${Epg.formatTime(nowProgramme.endMs)}",
+                                color = Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val span = (nowProgramme.endMs - nowProgramme.startMs).coerceAtLeast(1L)
+                            val frac = ((tickMs - nowProgramme.startMs).toFloat() / span).coerceIn(0f, 1f)
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { frac },
+                                color = Accent,
+                                trackColor = SurfaceHover,
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                            )
+                            if (nextProgramme != null) {
+                                Text(
+                                    "Next: ${nextProgramme.title} · ${Epg.formatTime(nextProgramme.startMs)}",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                     IconButton(onClick = { onToggleFavorite(channel) }) {
                         Icon(
