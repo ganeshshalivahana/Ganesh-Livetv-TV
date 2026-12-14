@@ -536,7 +536,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { holder.seekBy(-30_000) }) {
+                    CircleIconButton(size = 44.dp, onClick = { holder.seekBy(-30_000) }) {
                         Icon(
                             Icons.Filled.FastRewind,
                             contentDescription = "Back 30 seconds",
@@ -544,7 +544,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { holder.seekToLive() }) {
+                    CircleIconButton(size = 44.dp, onClick = { holder.seekToLive() }) {
                         Icon(
                             Icons.Filled.LiveTv,
                             contentDescription = "Back to live",
@@ -552,7 +552,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { showQualityDialog = true }) {
+                    CircleIconButton(size = 44.dp, onClick = { showQualityDialog = true }) {
                         Icon(
                             Icons.Filled.HighQuality,
                             contentDescription = "Quality",
@@ -560,7 +560,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { showTracksDialog = true }) {
+                    CircleIconButton(size = 44.dp, onClick = { showTracksDialog = true }) {
                         Icon(
                             Icons.Filled.Audiotrack,
                             contentDescription = "Audio and subtitle tracks",
@@ -568,7 +568,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = {
+                    CircleIconButton(size = 44.dp, onClick = {
                         if (Recorder.isRecording) {
                             Recorder.stop()
                             Toast.makeText(
@@ -611,26 +611,6 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (streamInfo.resolution.isNotBlank()) {
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                "${streamInfo.resolution} · ${streamInfo.fps}fps · ${streamInfo.bitrateKbps} kbps · buf ${streamInfo.bufferedSec}s",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
-                            if (streamInfo.behindLiveSec > 5) {
-                                Text(
-                                    "${streamInfo.behindLiveSec}s behind live",
-                                    color = Accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                    }
                     if (channel.quality.isNotBlank()) {
                         Text(
                             channel.quality,
@@ -818,6 +798,33 @@ fun PlayerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            // Stream-info readout (above the bottom controls, right-aligned).
+            if (controlsVisible && streamInfo.resolution.isNotBlank()) {
+                Column(
+                    Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        "${streamInfo.resolution} · ${streamInfo.fps}fps · ${streamInfo.bitrateKbps} kbps · buf ${streamInfo.bufferedSec}s",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                    if (streamInfo.behindLiveSec > 5) {
+                        Text(
+                            "${streamInfo.behindLiveSec}s behind live",
+                            color = Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
@@ -1164,9 +1171,10 @@ fun PlayerScreen(
 private fun CircleIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 48.dp,
     content: @Composable () -> Unit,
 ) {
-    GlassCircleButton(onClick = onClick, modifier = modifier, size = 48.dp) {
+    GlassCircleButton(onClick = onClick, modifier = modifier, size = size) {
         content()
     }
 }
