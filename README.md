@@ -106,22 +106,15 @@ subscription-gated: `3804 Subscription or purchase couldn't be found`).
 - Studio One + tango source confirmed playing on-device; ETV News
   confirmed playing on-device.
 
-## Round 4 — Gemini siblings via SunNXT WebView (2026-12-14)
+## Round 4/5 — Gemini siblings: SunNXT WebView added, then removed (2026-12-14)
 
 Sun Gemini Movies / Comedy / Life / Music have no public HLS feed
-(anywhere-indexed). Their SunNXT media API decrypts with the web app's
-AES key (`A3s68aORSgHs$71P`, IV zeros) but returns
-`ERR_GUEST_USER "Please Signin to watch the content"` for anonymous
-callers — a (free) SunNXT sign-in is mandatory.
-
-Implemented as `webview:` playlist entries played by `WebPlayerScreen`:
-SunNXT live pages inside a WebView (desktop UA, JS + DOM storage,
-persistent cookies, HTML5-fullscreen support, reload, zap). User signs
-in once with a free SunNXT account (mobile OTP, no subscription) in the
-page; login persists. Entries carry a "SunNXT" badge in the guide.
-Verified on-device: Sun Gemini Movies page loads and renders inside
-the app (playback itself needs the user's free login — not testable
-without an account).
+(anywhere-indexed) and SunNXT requires sign-in
+(`ERR_GUEST_USER "Please Signin to watch the content"`). A WebView
+route (SunNXT live pages inside the app) was built, tested on-device,
+and then **removed entirely at the user's request** — playlist entries,
+WebView player screen, and guide badge all deleted. Sun Gemini TV
+(native HLS via ridsys) remains and plays in the native player.
 
 ## Notes / limits
 
