@@ -97,6 +97,7 @@ fun SplitBrowseHome(
     onOpenGuide: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenMultiView: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -262,6 +263,7 @@ fun SplitBrowseHome(
                             onToggleFavorite = onToggleFavorite,
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
+                            onOpenMultiView = onOpenMultiView,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         ChannelListPane(
@@ -328,6 +330,7 @@ fun SplitBrowseHome(
                             onToggleFavorite = onToggleFavorite,
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
+                            onOpenMultiView = onOpenMultiView,
                             modifier = Modifier.weight(0.62f).fillMaxHeight(),
                         )
                     }
@@ -510,6 +513,7 @@ private fun PreviewPane(
     isTv: Boolean,
     fillHeight: Boolean = false,
     channelNumber: Int = 0,
+    onOpenMultiView: () -> Unit = {},
     onToggleFavorite: (Channel) -> Unit,
     onWatch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -707,6 +711,10 @@ private fun PreviewPane(
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color(0xFF1A1405), modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Watch full screen", color = Color(0xFF1A1405), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    GlassPillButton(onClick = onOpenMultiView) {
+                        Text("2×2 Multi-view", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(12.dp))
                     Text(

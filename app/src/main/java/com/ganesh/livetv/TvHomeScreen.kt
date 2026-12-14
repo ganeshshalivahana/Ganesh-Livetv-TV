@@ -26,6 +26,7 @@ fun TvHomeScreen(
     onOpenGuide: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenMultiView: () -> Unit = {},
     onToggleFavorite: (Channel) -> Unit = {},
 ) {
     SplitBrowseHome(
@@ -44,5 +45,6 @@ fun TvHomeScreen(
         onOpenGuide = onOpenGuide,
         onOpenTheme = onOpenTheme,
         onOpenSettings = onOpenSettings,
+        onOpenMultiView = onOpenMultiView,
     )
 }

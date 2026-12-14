@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Search
@@ -67,6 +71,7 @@ fun GuideScreen(
     channels: List<Channel>,
     epg: Map<String, List<Programme>>,
     store: Store,
+    recents: List<String> = emptyList(),
     onBack: () -> Unit,
     onPlay: (Channel) -> Unit,
 ) {
@@ -84,6 +89,7 @@ fun GuideScreen(
         }
     }
     var query by remember { mutableStateOf("") }
+    var gridMode by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var remindersTick by remember { mutableIntStateOf(0) }
     val reminders = remember(remindersTick) { store.reminders() }
@@ -131,6 +137,18 @@ fun GuideScreen(
         channels.filter { !epg[it.id].isNullOrEmpty() }
     }
 
+    // "For you" rail: other channels from the groups you watch most.
+    val recommended = remember(channels, recents) {
+        val byId = channels.associateBy { it.id }
+        val recentGroups = recents.mapNotNull { byId[it]?.group }.distinct().take(3).toSet()
+        val recentIds = recents.toSet()
+        if (recentGroups.isEmpty()) {
+            emptyList()
+        } else {
+            channels.filter { it.group in recentGroups && it.id !in recentIds }.take(12)
+        }
+    }
+
     val searchResults = remember(query, epg, tickMs) {
         val q = query.trim()
         if (q.isEmpty()) {
@@ -167,6 +185,14 @@ fun GuideScreen(
                     fontSize = 12.sp,
                 )
             }
+            GlassCircleButton(onClick = { gridMode = !gridMode }, size = 44.dp) {
+                Icon(
+                    if (gridMode) Icons.AutoMirrored.Filled.List else Icons.Filled.Apps,
+                    contentDescription = if (gridMode) "List view" else "Grid view",
+                    tint = if (gridMode) Accent else TextPrimary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
 
         OutlinedTextField(
@@ -196,8 +222,55 @@ fun GuideScreen(
                     color = TextMuted,
                     modifier = Modifier.padding(16.dp),
                 )
+            } else if (gridMode) {
+                GuideGrid(
+                    channels = guideChannels,
+                    epg = epg,
+                    tickMs = tickMs,
+                    onPlay = onPlay,
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (recommended.isNotEmpty()) {
+                        item(key = "foryou") {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                Text(
+                                    "FOR YOU",
+                                    color = Accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(recommended, key = { it.id }) { ch ->
+                                        val nowProg = Epg.nowAndNext(epg[ch.id].orEmpty(), tickMs).first
+                                        Column(
+                                            Modifier
+                                                .width(118.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(SurfaceCard)
+                                                .clickable { onPlay(ch) }
+                                                .padding(10.dp),
+                                        ) {
+                                            ChannelLogoTile(ch, size = 84.dp)
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(ch.name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+                                            if (nowProg != null) {
+                                                Text(
+                                                    "▶ ${nowProg.title}",
+                                                    color = Accent,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(guideChannels, key = { it.id }) { channel ->
                         val programmes = epg[channel.id].orEmpty()
                             .filter { it.endMs > tickMs }
@@ -336,6 +409,119 @@ fun GuideScreen(
                             }
                         }
                         HorizontalDivider(color = OutlineSoft.copy(alpha = 0.5f), modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * Cable-style time grid: channel rows x hour columns over an 8-hour window
+ * starting 1 hour ago. All rows share one horizontal scroll state so they
+ * pan together; the current hour is labelled NOW in the ruler.
+ */
+@Composable
+private fun GuideGrid(
+    channels: List<Channel>,
+    epg: Map<String, List<Programme>>,
+    tickMs: Long,
+    onPlay: (Channel) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hourMs = 3_600_000L
+    val windowStart = remember(tickMs) {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        cal.add(java.util.Calendar.HOUR_OF_DAY, -1)
+        cal.timeInMillis
+    }
+    val hours = 8
+    val leftW = 190.dp
+    val hourW = 172.dp
+    val hScroll = androidx.compose.foundation.rememberScrollState()
+
+    Column(modifier.padding(horizontal = 16.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(hScroll)
+                .padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.width(leftW))
+            for (h in 0 until hours) {
+                val hs = windowStart + h * hourMs
+                val isNowHour = tickMs in hs until hs + hourMs
+                Text(
+                    if (isNowHour) "NOW · ${Epg.formatTime(hs)}" else Epg.formatTime(hs),
+                    color = if (isNowHour) Accent else TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = if (isNowHour) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.width(hourW).padding(horizontal = 8.dp),
+                    maxLines = 1,
+                )
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(channels, key = { it.id }) { channel ->
+                val programmes = epg[channel.id].orEmpty()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(hScroll)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.width(leftW).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChannelLogoTile(channel, size = 40.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            channel.name,
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    for (h in 0 until hours) {
+                        val hs = windowStart + h * hourMs
+                        val he = hs + hourMs
+                        val prog = programmes.firstOrNull { it.startMs < he && it.endMs > hs }
+                        val isNow = prog != null && tickMs in prog.startMs until prog.endMs
+                        Box(
+                            Modifier
+                                .width(hourW)
+                                .padding(end = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isNow) Accent else SurfaceCard)
+                                .clickable { onPlay(channel) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Column {
+                                Text(
+                                    if (prog == null) Epg.formatTime(hs) else if (isNow) "NOW · till ${Epg.formatTime(prog.endMs)}" else Epg.formatTime(prog.startMs),
+                                    color = if (isNow) Color(0xFF1A1405).copy(alpha = 0.75f) else TextMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    prog?.title ?: "—",
+                                    color = if (isNow) Color(0xFF1A1405) else TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isNow) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
