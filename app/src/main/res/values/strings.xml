@@ -5,4 +5,5 @@
     <string name="shortcut_favorites_long">Open Favorites</string>
     <string name="shortcut_etv_short">ETV Telugu</string>
     <string name="shortcut_etv_long">Watch ETV Telugu</string>
+    <string name="search_hint">Search channels</string>
 </resources>

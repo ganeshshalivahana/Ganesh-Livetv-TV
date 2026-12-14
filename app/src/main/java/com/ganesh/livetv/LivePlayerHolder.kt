@@ -4,10 +4,17 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.effect.Brightness
@@ -20,6 +27,18 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
 private const val DEFAULT_STREAM_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+
+/** One selectable audio/subtitle track (for the player Tracks dialog). */
+data class TrackOption(val type: Int, val groupIndex: Int, val trackIndex: Int, val label: String)
+
+/** Snapshot of live stream stats for the player Stream-info overlay. */
+data class StreamInfo(
+    val resolution: String,
+    val fps: Int,
+    val bitrateKbps: Int,
+    val bufferedSec: Int,
+    val behindLiveSec: Int,
+)
 
 /** Backup stream URLs tried automatically when the primary source fails. */
 private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
@@ -88,6 +107,15 @@ class LivePlayerHolder(
     private var healthyReported = false
     private var appliedHeaderKey: String? = null
 
+    private var trackSelector: DefaultTrackSelector? = null
+    private var repairUrls: List<String> = emptyList()
+    private var repairTried = false
+    private val repairScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    /** User quality cap: "Auto", "1080p", "720p", "480p" or "360p". */
+    var qualityCapLabel by mutableStateOf("Auto")
+        private set
+
     fun play(ch: Channel, muted: Boolean = false) {
         currentMuted = muted
         val existing = player
@@ -100,6 +128,8 @@ class LivePlayerHolder(
         behindRetries = 0
         enhanceDroppedForChannel = false
         healthyReported = false
+        repairUrls = emptyList()
+        repairTried = false
         error = null
         isBuffering = true
         isPlaying = false
@@ -123,6 +153,120 @@ class LivePlayerHolder(
     fun togglePlay() {
         val p = player ?: return
         if (p.isPlaying) p.pause() else p.play()
+    }
+
+    // ---- quality cap ---------------------------------------------------------
+    private fun capSize(label: String): Pair<Int, Int> = when (label) {
+        "1080p" -> 1920 to 1080
+        "720p" -> 1280 to 720
+        "480p" -> 854 to 480
+        "360p" -> 640 to 360
+        else -> if (isTvDevice && store.perfMode() == "stable") 1280 to 720
+        else if (isTvDevice) 1920 to 1080 else 7680 to 4320
+    }
+
+    fun setQualityCap(label: String) {
+        qualityCapLabel = label
+        val ts = trackSelector ?: return
+        val (w, h) = capSize(label)
+        runCatching {
+            ts.setParameters(ts.buildUponParameters().setMaxVideoSize(w, h).build())
+        }
+    }
+
+    /** Rebuild the current player so a new performance mode takes effect now. */
+    fun applyPerfMode() {
+        val ch = channel ?: return
+        if (player == null) return
+        startPlayer(ch, urlAt(ch, altIndex), store.enhanceEnabled())
+    }
+
+    // ---- audio / subtitle tracks ----------------------------------------------
+    fun trackOptions(type: Int): List<TrackOption> {
+        val p = player ?: return emptyList()
+        val out = mutableListOf<TrackOption>()
+        p.currentTracks.groups.forEachIndexed { gIdx, group ->
+            if (group.type == type) {
+                for (tIdx in 0 until group.length) {
+                    val f = group.getTrackFormat(tIdx)
+                    val parts = listOfNotNull(
+                        f.label?.takeIf { it.isNotBlank() },
+                        f.language?.takeIf { it.isNotBlank() },
+                        if (f.bitrate > 0) "${f.bitrate / 1000} kbps" else null,
+                        if (type == C.TRACK_TYPE_VIDEO && f.width > 0) {
+                            "${f.width}x${f.height} @${f.frameRate.toInt()}fps"
+                        } else null,
+                    )
+                    out += TrackOption(type, gIdx, tIdx, parts.joinToString(" · ").ifBlank { "Track ${tIdx + 1}" })
+                }
+            }
+        }
+        return out
+    }
+
+    // Selection overrides are not readable back from the selector, so the
+    // holder remembers what the user picked (per track type) for checkmarks.
+    private val chosenTracks = mutableMapOf<Int, TrackOption>()
+
+    fun selectedTrack(type: Int): TrackOption? = chosenTracks[type]
+
+    fun selectTrack(opt: TrackOption) {
+        val ts = trackSelector ?: return
+        val p = player ?: return
+        val group = p.currentTracks.groups.getOrNull(opt.groupIndex) ?: return
+        runCatching {
+            ts.setParameters(
+                ts.buildUponParameters()
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, opt.trackIndex))
+                    .build(),
+            )
+            chosenTracks[opt.type] = opt
+        }
+    }
+
+    /** Back to automatic track selection (rebuilds with default parameters). */
+    fun resetTracks() {
+        val ch = channel ?: return
+        if (player == null) return
+        chosenTracks.clear()
+        startPlayer(ch, urlAt(ch, altIndex), store.enhanceEnabled())
+    }
+
+    // ---- timeshift (pause live / rewind / back-to-live) ------------------------
+    fun seekBy(deltaMs: Long) {
+        val p = player ?: return
+        val pos = p.currentPosition
+        if (pos == C.TIME_UNSET) return
+        p.seekTo((pos + deltaMs).coerceAtLeast(0L))
+    }
+
+    fun seekToLive() {
+        val p = player ?: return
+        runCatching { p.seekToDefaultPosition() }
+        p.play()
+    }
+
+    fun streamInfo(): StreamInfo {
+        val p = player ?: return StreamInfo("", 0, 0, 0, 0)
+        val size = runCatching { p.videoSize }.getOrNull()
+        val fmt = runCatching { p.videoFormat }.getOrNull()
+        val res = when {
+            size != null && size.width > 0 -> "${size.width}x${size.height}"
+            fmt != null && fmt.width > 0 -> "${fmt.width}x${fmt.height}"
+            else -> ""
+        }
+        val fps = if (fmt != null && fmt.frameRate > 0f) fmt.frameRate.toInt() else 0
+        val pos = p.currentPosition.takeIf { it != C.TIME_UNSET } ?: 0L
+        val bufferedAhead = (p.bufferedPosition - pos).coerceAtLeast(0L)
+        val dur = p.duration
+        val behind = if (dur != C.TIME_UNSET && dur > 0) (dur - pos).coerceAtLeast(0L) else 0L
+        return StreamInfo(
+            resolution = res,
+            fps = fps,
+            bitrateKbps = (fmt?.bitrate ?: 0) / 1000,
+            bufferedSec = (bufferedAhead / 1000).toInt(),
+            behindLiveSec = (behind / 1000).toInt(),
+        )
     }
 
     fun retry() {
@@ -161,6 +305,9 @@ class LivePlayerHolder(
         isPlaying = false
         isBuffering = false
         error = null
+        runCatching {
+            appContext.stopService(android.content.Intent(appContext, PlaybackService::class.java))
+        }
     }
 
     /**
@@ -175,7 +322,8 @@ class LivePlayerHolder(
 
     private fun headerKey(ch: Channel): String =
         (ch.userAgent ?: DEFAULT_STREAM_UA) + "|" + (ch.referrer ?: "") +
-            if (isSlowLiveChannel(ch)) "|slow-live" else ""
+            if (isSlowLiveChannel(ch)) "|slow-live" else "" +
+            "|perf:" + store.perfMode()
 
     private fun mediaItemFor(url: String): MediaItem {
         val ch = channel ?: return MediaItem.fromUri(url)
@@ -198,8 +346,60 @@ class LivePlayerHolder(
     }
 
     private fun urlAt(ch: Channel, index: Int): String {
-        val all = listOf(ch.url) + STREAM_FALLBACKS[ch.id].orEmpty()
+        val all = listOf(ch.url) + STREAM_FALLBACKS[ch.id].orEmpty() + repairUrls
         return all.getOrElse(index) { ch.url }
+    }
+
+    /**
+     * Auto-repair: when every known URL for a channel fails, hunt the
+     * iptv-org India index for other feeds of the same tvg-id (plus an
+     * http/https scheme swap) and try those before giving up.
+     */
+    private fun findRepairUrls(ch: Channel): List<String> {
+        val swapped = when {
+            ch.url.startsWith("http://") -> "https://" + ch.url.removePrefix("http://")
+            ch.url.startsWith("https://") -> "http://" + ch.url.removePrefix("https://")
+            else -> null
+        }
+        val found = mutableListOf<String>()
+        swapped?.let { found += it }
+        try {
+            val text = fetchTextBlocking("https://iptv-org.github.io/iptv/countries/in.m3u")
+            val base = ch.id.substringBefore('@')
+            var pendingMatch = false
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                if (line.startsWith("#EXTINF")) {
+                    pendingMatch = line.contains("tvg-id=\"$ch.id\"") ||
+                        line.contains("tvg-id=\"$base\"") ||
+                        line.contains("tvg-id=\"$base@")
+                } else if (pendingMatch && line.isNotEmpty() && !line.startsWith("#")) {
+                    if (line != ch.url && line !in found &&
+                        line !in STREAM_FALLBACKS[ch.id].orEmpty()
+                    ) {
+                        found += line
+                    }
+                    pendingMatch = false
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return found.distinct().take(3)
+    }
+
+    private fun fetchTextBlocking(url: String): String {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", DEFAULT_STREAM_UA)
+        }
+        try {
+            if (conn.responseCode !in 200..299) return ""
+            return conn.inputStream.use { it.bufferedReader().readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun reload(p: ExoPlayer, url: String) {
@@ -240,6 +440,12 @@ class LivePlayerHolder(
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .setBufferDurationsMs(8_000, 90_000, 2_000, 6_000)
                         .build()
+                } else if (store.perfMode() == "stable") {
+                    // Stable preset: deep buffer, slower to start, fewer freezes.
+                    DefaultLoadControl.Builder()
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .setBufferDurationsMs(8_000, 45_000, 2_000, 5_000)
+                        .build()
                 } else {
                     // Fast first frame for live: tiny startup thresholds so
                     // zaps show picture as soon as the first segment lands.
@@ -251,19 +457,17 @@ class LivePlayerHolder(
             )
             .setTrackSelector(
                 DefaultTrackSelector(appContext).apply {
-                    // Phones may select up to 8K; TV boxes are capped at the
-                    // panel's 1080p so they never waste seconds decoding an
-                    // oversized rendition they cannot display. Adaptive
+                    // Device/quality-cap-aware ceiling (see capSize): TV boxes
+                    // never decode renditions beyond the panel/cap. Adaptive
                     // selection still picks a fast-start track and ramps up.
+                    val (capW, capH) = capSize(qualityCapLabel)
                     setParameters(
                         buildUponParameters()
-                            .setMaxVideoSize(
-                                if (isTvDevice) 1920 else 7680,
-                                if (isTvDevice) 1080 else 4320,
-                            )
+                            .setMaxVideoSize(capW, capH)
                             .setMaxVideoFrameRate(120)
                             .build(),
                     )
+                    trackSelector = this
                 },
             )
             .build()
@@ -310,12 +514,33 @@ class LivePlayerHolder(
                             runCatching { p.seekToDefaultPosition() }
                             return
                         }
-                        // Backup stream fallback.
-                        val alts = STREAM_FALLBACKS[chNow.id].orEmpty()
-                        if (altIndex < alts.size) {
+                        // Backup streams: built-in fallbacks, then auto-repair.
+                        val totalAlts = STREAM_FALLBACKS[chNow.id].orEmpty().size + repairUrls.size
+                        if (altIndex < totalAlts) {
                             altIndex++
                             behindRetries = 0
                             reload(p, urlAt(chNow, altIndex))
+                            return
+                        }
+                        if (!repairTried) {
+                            repairTried = true
+                            isBuffering = true
+                            repairScope.launch {
+                                val alts = withContext(Dispatchers.IO) { findRepairUrls(chNow) }
+                                if (channel?.id != chNow.id) return@launch
+                                if (alts.isEmpty()) {
+                                    isBuffering = false
+                                    error = playerError.errorCodeName + ": " +
+                                        (playerError.cause?.message ?: playerError.message ?: "Stream unavailable")
+                                    onBroken(chNow.id)
+                                    return@launch
+                                }
+                                repairUrls = alts
+                                altIndex++
+                                behindRetries = 0
+                                val pl = player
+                                if (pl != null) reload(pl, urlAt(chNow, altIndex))
+                            }
                             return
                         }
                         isBuffering = false
