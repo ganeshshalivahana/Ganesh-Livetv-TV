@@ -240,6 +240,18 @@ fun PlayerScreen(
         }
     }
 
+    // When controls appear on TV, land focus on play/pause AFTER the
+    // controls are composed (requesting in the key handler is too early).
+    LaunchedEffect(controlsVisible, isTv) {
+        if (controlsVisible && isTv) {
+            delay(90)
+            try {
+                playFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     // Auto-hide controls a few seconds after they appear (while playing
     // cleanly). In fullscreen they stay until Back/tap so the EPG panel
     // can be browsed with the remote.
@@ -514,7 +526,7 @@ fun PlayerScreen(
                 Column(
                     Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 16.dp)
                         .width(if (isTv) 384.dp else 320.dp)
-                        .fillMaxHeight(0.74f)
+                        .fillMaxHeight(0.92f)
                         .liquidGlass(RoundedCornerShape(24.dp), elevated = true)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
