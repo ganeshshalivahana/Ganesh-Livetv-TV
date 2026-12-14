@@ -583,7 +583,7 @@ private fun PreviewPane(
             }
             if (channel != null && !isThisChannel && showVideo) {
                 Text(
-                    "Loading ${channel.name}\\u2026",
+                    "Loading ${channel.name}...",
                     color = Color.White.copy(alpha = 0.9f),
                     fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)
