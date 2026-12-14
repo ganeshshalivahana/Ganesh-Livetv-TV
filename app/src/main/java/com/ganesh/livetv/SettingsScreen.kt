@@ -862,11 +862,12 @@ private fun SavedPlaylistsList(
                         .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp)) else Modifier)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (focused) Accent.copy(alpha = 0.16f) else Color.Transparent)
-                        .clickable { onActivate(sp) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    // Clickable on the text column only, so D-pad Right can
+                    // still reach the Delete button beside it.
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { onActivate(sp) }) {
                         Text(sp.name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             "${if (sp.kind == "URL") "URL" else "File"} · ${sp.count} channels" +
@@ -937,13 +938,15 @@ private fun ChannelManagerList(
                 val isFav = channel.id in favorites
                 val isHidden = channel.id in hiddenIds
                 var rowFocused by remember(channel.id) { mutableStateOf(false) }
+                // NOTE: row is deliberately NOT clickable — the eye/arrow
+                // buttons inside it must be reachable by D-pad focus, and a
+                // full-width clickable row swallows Right-key focus moves.
                 val rowModifier = Modifier
                     .fillMaxWidth()
                     .onFocusChanged { rowFocused = it.isFocused }
                     .then(if (rowFocused) Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp)) else Modifier)
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (rowFocused) Accent.copy(alpha = 0.12f) else Color.Transparent)
-                    .clickable { onPlay(channel) }
                     .padding(horizontal = 10.dp, vertical = 8.dp)
                 Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
                     Text(
