@@ -224,6 +224,15 @@ class LivePlayerHolder(
         }
     }
 
+    /** Clear the manual override for one track type (back to auto for it). */
+    fun clearTrackSelection(type: Int) {
+        val ts = trackSelector ?: return
+        runCatching {
+            ts.setParameters(ts.buildUponParameters().clearSelectionOverrides(type).build())
+            chosenTracks.remove(type)
+        }
+    }
+
     /** Back to automatic track selection (rebuilds with default parameters). */
     fun resetTracks() {
         val ch = channel ?: return

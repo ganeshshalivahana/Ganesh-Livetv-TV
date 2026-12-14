@@ -32,14 +32,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -87,6 +94,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -167,6 +175,20 @@ fun PlayerScreen(
             tickMs = System.currentTimeMillis()
         }
     }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showTracksDialog by remember { mutableStateOf(false) }
+    // 1s ticker for stream-info / behind-live readouts (only while controls
+    // are shown or playback is paused, so clean fullscreen stays cheap).
+    var streamTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(controlsVisible, isPlaying) {
+        if (controlsVisible || !isPlaying) {
+            while (true) {
+                delay(1_000)
+                streamTick++
+            }
+        }
+    }
+    val streamInfo = remember(channel.id, streamTick) { holder.streamInfo() }
     val (nowProgramme, nextProgramme) = remember(channel.id, epgProgrammes, tickMs) {
         Epg.nowAndNext(epgProgrammes, tickMs)
     }
@@ -513,6 +535,70 @@ fun PlayerScreen(
                             tint = if (audioOnly) Accent else Color.White.copy(alpha = 0.6f),
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { holder.seekBy(-30_000) }) {
+                        Icon(
+                            Icons.Filled.FastRewind,
+                            contentDescription = "Back 30 seconds",
+                            tint = Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { holder.seekToLive() }) {
+                        Icon(
+                            Icons.Filled.LiveTv,
+                            contentDescription = "Back to live",
+                            tint = if (streamInfo.behindLiveSec > 5) Accent else Color.White.copy(alpha = 0.6f),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { showQualityDialog = true }) {
+                        Icon(
+                            Icons.Filled.HighQuality,
+                            contentDescription = "Quality",
+                            tint = if (holder.qualityCapLabel != "Auto") Accent else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = { showTracksDialog = true }) {
+                        Icon(
+                            Icons.Filled.Audiotrack,
+                            contentDescription = "Audio and subtitle tracks",
+                            tint = Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = {
+                        if (Recorder.isRecording) {
+                            Recorder.stop()
+                            Toast.makeText(
+                                context,
+                                "Recording saved: ${Recorder.currentFile?.name ?: ""}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            Recorder.start(context, channel)
+                            Toast.makeText(context, "Recording ${channel.name}...", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.FiberManualRecord,
+                            contentDescription = if (Recorder.isRecording) "Stop recording" else "Record channel",
+                            tint = if (Recorder.isRecording) AccentRed else Color.White,
+                        )
+                    }
+                    if (Recorder.isRecording) {
+                        Spacer(Modifier.width(6.dp))
+                        val elapsedSec = ((System.currentTimeMillis() - Recorder.startedAtMs) / 1000).toInt()
+                        Text(
+                            "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                            color = AccentRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                     if (sleepMinutes > 0) {
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -525,6 +611,26 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    if (streamInfo.resolution.isNotBlank()) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${streamInfo.resolution} · ${streamInfo.fps}fps · ${streamInfo.bitrateKbps} kbps · buf ${streamInfo.bufferedSec}s",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                            if (streamInfo.behindLiveSec > 5) {
+                                Text(
+                                    "${streamInfo.behindLiveSec}s behind live",
+                                    color = Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
                     if (channel.quality.isNotBlank()) {
                         Text(
                             channel.quality,
@@ -715,6 +821,22 @@ fun PlayerScreen(
                 }
             }
 
+            // Paused (timeshift) indicator.
+            if (!isPlaying && !isBuffering && error == null && !audioOnly) {
+                Box(
+                    Modifier.align(Alignment.Center)
+                        .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        "Paused" + if (streamInfo.behindLiveSec > 0) " · ${streamInfo.behindLiveSec}s behind live" else "",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
             if (numberBuffer.isNotEmpty()) {
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
@@ -881,6 +1003,127 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    if (showQualityDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            title = { Text("Quality") },
+            text = {
+                Column {
+                    listOf("Auto", "1080p", "720p", "480p", "360p").forEach { label ->
+                        val selected = holder.qualityCapLabel == label
+                        TextButton(
+                            onClick = {
+                                holder.setQualityCap(label)
+                                showQualityDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                (if (selected) "● " else "○ ") + label +
+                                    if (label == "Auto") " (recommended)" else "",
+                                color = if (selected) Accent else TextPrimary,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Start,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showQualityDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showTracksDialog) {
+        val audioTracks = remember(showTracksDialog, streamTick) { holder.trackOptions(C.TRACK_TYPE_AUDIO) }
+        val textTracks = remember(showTracksDialog, streamTick) { holder.trackOptions(C.TRACK_TYPE_TEXT) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTracksDialog = false },
+            title = { Text("Audio / subtitle tracks") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("AUDIO", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = {
+                            holder.clearTrackSelection(C.TRACK_TYPE_AUDIO)
+                            showTracksDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            (if (holder.selectedTrack(C.TRACK_TYPE_AUDIO) == null) "● " else "○ ") + "Auto",
+                            color = TextPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start,
+                        )
+                    }
+                    if (audioTracks.isEmpty()) {
+                        Text("No alternate audio tracks", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    audioTracks.forEach { opt ->
+                        val selected = holder.selectedTrack(C.TRACK_TYPE_AUDIO) == opt
+                        TextButton(
+                            onClick = {
+                                holder.selectTrack(opt)
+                                showTracksDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                (if (selected) "● " else "○ ") + opt.label,
+                                color = if (selected) Accent else TextPrimary,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Start,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("SUBTITLES", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = {
+                            holder.clearTrackSelection(C.TRACK_TYPE_TEXT)
+                            showTracksDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            (if (holder.selectedTrack(C.TRACK_TYPE_TEXT) == null) "● " else "○ ") + "Auto",
+                            color = TextPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start,
+                        )
+                    }
+                    if (textTracks.isEmpty()) {
+                        Text("No subtitle tracks on this channel", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    textTracks.forEach { opt ->
+                        val selected = holder.selectedTrack(C.TRACK_TYPE_TEXT) == opt
+                        TextButton(
+                            onClick = {
+                                holder.selectTrack(opt)
+                                showTracksDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                (if (selected) "● " else "○ ") + opt.label,
+                                color = if (selected) Accent else TextPrimary,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Start,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showTracksDialog = false }) { Text("Close") }
+            },
+        )
     }
 
     if (showSleepDialog) {
