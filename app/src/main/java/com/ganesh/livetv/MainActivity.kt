@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -217,6 +219,7 @@ private fun GaneshLiveTvApp(
     var showUrlDialog by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     val gridFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val railFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
 
@@ -326,13 +329,25 @@ private fun GaneshLiveTvApp(
         loadBuiltIn()
     }
 
-    // On TV, land focus on the first channel card (not the search field,
-    // which would trap D-pad down keys and pop the keyboard).
+    // On TV, land focus on the first visible channel card (rail if present,
+    // else grid) — not the search field, which traps D-pad down keys and
+    // pops the keyboard. Retries until the target is composed/attached.
     LaunchedEffect(isTv, channels.isNotEmpty()) {
         if (isTv && channels.isNotEmpty()) {
-            try {
-                gridFocusRequester.requestFocus()
-            } catch (_: Exception) {
+            repeat(6) {
+                val ok = try {
+                    railFocusRequester.requestFocus()
+                    true
+                } catch (_: Exception) {
+                    try {
+                        gridFocusRequester.requestFocus()
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (ok) return@LaunchedEffect
+                delay(500)
             }
         }
     }
@@ -600,7 +615,11 @@ private fun GaneshLiveTvApp(
                 val byId = channels.associateBy { it.id }
                 val continueChannels = recents.mapNotNull { byId[it] }
                 if (continueChannels.isNotEmpty()) {
-                    RailSection("Continue Watching", continueChannels) { play(it, channels) }
+                    RailSection(
+                        "Continue Watching",
+                        continueChannels,
+                        firstItemModifier = Modifier.focusRequester(railFocusRequester),
+                    ) { play(it, channels) }
                 }
                 val favChannels = channels.filter { it.id in favorites }
                 if (favChannels.isNotEmpty()) {
@@ -855,7 +874,12 @@ private fun GroupChip(label: String, count: Int, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun RailSection(title: String, items: List<Channel>, onClick: (Channel) -> Unit) {
+private fun RailSection(
+    title: String,
+    items: List<Channel>,
+    firstItemModifier: Modifier = Modifier,
+    onClick: (Channel) -> Unit,
+) {
     Text(
         title,
         color = TextPrimary,
@@ -864,12 +888,13 @@ private fun RailSection(title: String, items: List<Channel>, onClick: (Channel) 
         modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
     )
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(items, key = { it.id }) { ch ->
+        itemsIndexed(items, key = { _, item -> item.id }) { index, ch ->
             var focused by remember(ch.id) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = SurfaceCard,
                 modifier = Modifier.width(104.dp)
+                    .then(if (index == 0) firstItemModifier else Modifier)
                     .onFocusChanged { focused = it.isFocused }
                     .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
                     .clickable { onClick(ch) },

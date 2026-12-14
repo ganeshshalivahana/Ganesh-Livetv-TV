@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,17 @@ fun GuideScreen(
 ) {
     val context = LocalContext.current
     BackHandler { onBack() }
+    val backFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) {
+        repeat(4) {
+            try {
+                backFocusRequester.requestFocus()
+                return@LaunchedEffect
+            } catch (_: Exception) {
+                delay(400)
+            }
+        }
+    }
     var query by remember { mutableStateOf("") }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var remindersTick by remember { mutableIntStateOf(0) }
@@ -141,7 +153,10 @@ fun GuideScreen(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.focusRequester(backFocusRequester),
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
             }
             Column(Modifier.weight(1f)) {
