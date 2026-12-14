@@ -94,6 +94,12 @@ fun PlayerScreen(
     onChannelChange: (Channel) -> Unit,
     onBack: () -> Unit,
 ) {
+    // Channels with a webview: URL (SunNXT live pages) play in a WebView
+    // instead of ExoPlayer — see WebPlayerScreen.
+    if (channel.url.startsWith("webview:")) {
+        WebPlayerScreen(channel, queue, isFavorite, onToggleFavorite, onChannelChange, onBack)
+        return
+    }
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val view = LocalView.current

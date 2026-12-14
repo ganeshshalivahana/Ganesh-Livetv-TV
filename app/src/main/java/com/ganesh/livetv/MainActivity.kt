@@ -623,7 +623,16 @@ private fun ChannelCard(
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(channel.group, color = TextMuted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
-                    if (channel.quality.isNotBlank()) {
+                    if (channel.url.startsWith("webview:")) {
+                        Text(
+                            "SunNXT",
+                            color = Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.background(SurfaceHover, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    } else if (channel.quality.isNotBlank()) {
                         Text(
                             channel.quality,
                             color = Accent,

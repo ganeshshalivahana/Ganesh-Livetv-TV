@@ -17,6 +17,14 @@ https://da86m1sqpm3o0.cloudfront.net/28072023/smil:maamovies.smil/chunklist_b262
 http://103.121.6.5:8000/play/a063/index.m3u8
 #EXTINF:-1 tvg-id="SunGemini.in@SD" tvg-logo="https://sund-images.sunnxt.com/194396/300x300_SunGemini_194396_22c18c1e-7eb9-4855-9c4e-12e109911559.png" group-title="General",Sun Gemini (576p)
 http://ptuf.ridsys.in/riptv/live/GEMINI_TV/index.m3u8
+#EXTINF:-1 tvg-id="SunGeminiMovies.in@SD" tvg-logo="https://sund-images.sunnxt.com/194384/300x300_SunGeminiMovies_194384_30137cdf-aa67-403e-a250-dd34f1bbe9ee.png" group-title="Movies",Sun Gemini Movies
+webview:https://www.sunnxt.com/live/sun-gemini-movies-telugu-live/194384/sun-gemini-movies
+#EXTINF:-1 tvg-id="SunGeminiComedy.in@SD" tvg-logo="https://jiotvimages.cdn.jio.com/dare_images/images/Gemini_Comedy.png" group-title="Comedy",Sun Gemini Comedy
+webview:https://www.sunnxt.com/live/sun-gemini-comedy-telugu-live/194394/sun-gemini-comedy
+#EXTINF:-1 tvg-id="SunGeminiLife.in@SD" tvg-logo="https://jiotvimages.cdn.jio.com/dare_images/images/Gemini_Life.png" group-title="Lifestyle",Sun Gemini Life
+webview:https://www.sunnxt.com/live/sun-gemini-life-telugu-live/194337/sun-gemini-life
+#EXTINF:-1 tvg-id="SunGeminiMusic.in@SD" tvg-logo="https://sund-images.sunnxt.com/194395/300x300_SunGeminiMusic_194395_eb097e5d-aef2-4f2b-a04f-3c48760c6e96.png" group-title="Music",Sun Gemini Music
+webview:https://www.sunnxt.com/live/gemini-music-hd-telugu-live/194393/gemini-music-hd
 #EXTINF:-1 tvg-id="ZeeTelugu.in@HD" tvg-logo="https://xstreamcp-assets-msp.streamready.in/assets/LIVETV/LIVECHANNEL/LIVETV_LIVETVCHANNEL_ZEE_TELUGU/images/LOGO_HD/LOGO_HD_image.png" group-title="Entertainment",Zee Telugu HD (576p)
 https://raw.githubusercontent.com/amazeyourself/adaptive-streams/refs/heads/main/streams/in/YuppTV/ZeeTeluguHD.m3u8
 #EXTINF:-1 tvg-id="4SiDESTV.in@SD" tvg-logo="https://jiotvimages.cdn.jio.com/dare_images/images/4sites.png" group-title="News",4 SiDES TV (1080p)

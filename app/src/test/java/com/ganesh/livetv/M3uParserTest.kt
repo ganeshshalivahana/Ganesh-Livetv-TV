@@ -89,6 +89,22 @@ class M3uParserTest {
     }
 
     @Test
+    fun preservesWebviewSchemeUrls() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="SunGeminiMovies.in@SD" group-title="Movies",Sun Gemini Movies
+            webview:https://www.sunnxt.com/live/sun-gemini-movies-telugu-live/194384/sun-gemini-movies
+        """.trimIndent()
+        val channels = M3uParser.parse(text)
+        assertEquals(1, channels.size)
+        assertEquals(
+            "webview:https://www.sunnxt.com/live/sun-gemini-movies-telugu-live/194384/sun-gemini-movies",
+            channels[0].url,
+        )
+        assertEquals("Movies", channels[0].group)
+    }
+
+    @Test
     fun emptyAndHeaderOnlyPlaylistsParseToNothing() {
         assertTrue(M3uParser.parse("").isEmpty())
         assertTrue(M3uParser.parse("#EXTM3U\n").isEmpty())
