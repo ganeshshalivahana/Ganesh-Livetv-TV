@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.border
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -114,6 +115,7 @@ fun PlayerScreen(
     epgProgrammes: List<Programme> = emptyList(),
     holder: LivePlayerHolder,
     isTv: Boolean = false,
+    allChannels: List<Channel> = emptyList(),
     onExitPlayer: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -124,7 +126,22 @@ fun PlayerScreen(
     val isPlaying = holder.isPlaying
     val isBuffering = holder.isBuffering
     val error = holder.error
-    var controlsVisible by remember { mutableStateOf(true) }
+    // On TV, fullscreen opens with NO controls showing (remote Up/Down zaps
+    // channels; Centre brings controls up, they auto-hide again).
+    var controlsVisible by remember { mutableStateOf(!isTv) }
+    var numberBuffer by remember { mutableStateOf("") }
+    val boxFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(numberBuffer) {
+        if (numberBuffer.isNotEmpty()) {
+            delay(1500)
+            val n = numberBuffer.toIntOrNull()
+            numberBuffer = ""
+            if (n != null && allChannels.isNotEmpty()) {
+                val idx = n - 1
+                if (idx in allChannels.indices) onChannelChange(allChannels[idx])
+            }
+        }
+    }
     var isFullscreen by remember { mutableStateOf(false) }
     var sleepMinutes by remember { mutableIntStateOf(0) }
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -177,12 +194,14 @@ fun PlayerScreen(
     }
 
     val playFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    // On TV, open straight into fullscreen with focus on play/pause.
+    // On TV, open straight into fullscreen with controls hidden; focus sits
+    // on the (invisible) player box so remote keys (zap/digits/centre) work.
     LaunchedEffect(isTv, channel.id) {
         if (isTv) {
             setFullscreen(true)
+            controlsVisible = false
             try {
-                playFocusRequester.requestFocus()
+                boxFocusRequester.requestFocus()
             } catch (_: Exception) {
             }
         }
@@ -212,6 +231,12 @@ fun PlayerScreen(
             delay(3_500)
             controlsVisible = false
         }
+        if (!controlsVisible && isTv) {
+            try {
+                boxFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
     }
 
 
@@ -230,17 +255,52 @@ fun PlayerScreen(
             } else {
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f)
             }).background(Color.Black)
+                .focusRequester(boxFocusRequester)
+                .focusable()
                 .onKeyEvent { event ->
-                    // TV remote: channel up/down zaps when controls are hidden.
-                    if (isTv && !controlsVisible && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
-                        when (event.key) {
-                            androidx.compose.ui.input.key.Key.DirectionDown -> {
-                                zap(1); true
+                    // TV remote keys (only active on TV; bubbling from focused
+                    // children reaches here when they don't consume the key):
+                    // digits buffer a channel number, Up/Down zap, Centre
+                    // shows controls (focus moves to play/pause).
+                    if (isTv && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        val digit = when (event.key) {
+                            androidx.compose.ui.input.key.Key.Zero, androidx.compose.ui.input.key.Key.NumPad0 -> '0'
+                            androidx.compose.ui.input.key.Key.One, androidx.compose.ui.input.key.Key.NumPad1 -> '1'
+                            androidx.compose.ui.input.key.Key.Two, androidx.compose.ui.input.key.Key.NumPad2 -> '2'
+                            androidx.compose.ui.input.key.Key.Three, androidx.compose.ui.input.key.Key.NumPad3 -> '3'
+                            androidx.compose.ui.input.key.Key.Four, androidx.compose.ui.input.key.Key.NumPad4 -> '4'
+                            androidx.compose.ui.input.key.Key.Five, androidx.compose.ui.input.key.Key.NumPad5 -> '5'
+                            androidx.compose.ui.input.key.Key.Six, androidx.compose.ui.input.key.Key.NumPad6 -> '6'
+                            androidx.compose.ui.input.key.Key.Seven, androidx.compose.ui.input.key.Key.NumPad7 -> '7'
+                            androidx.compose.ui.input.key.Key.Eight, androidx.compose.ui.input.key.Key.NumPad8 -> '8'
+                            androidx.compose.ui.input.key.Key.Nine, androidx.compose.ui.input.key.Key.NumPad9 -> '9'
+                            else -> null
+                        }
+                        if (digit != null) {
+                            if (numberBuffer.length < 3) numberBuffer += digit
+                            true
+                        } else if (!controlsVisible) {
+                            when (event.key) {
+                                androidx.compose.ui.input.key.Key.DirectionDown -> {
+                                    zap(1); true
+                                }
+                                androidx.compose.ui.input.key.Key.DirectionUp -> {
+                                    zap(-1); true
+                                }
+                                androidx.compose.ui.input.key.Key.DirectionCenter,
+                                androidx.compose.ui.input.key.Key.Enter,
+                                -> {
+                                    controlsVisible = true
+                                    try {
+                                        playFocusRequester.requestFocus()
+                                    } catch (_: Exception) {
+                                    }
+                                    true
+                                }
+                                else -> false
                             }
-                            androidx.compose.ui.input.key.Key.DirectionUp -> {
-                                zap(-1); true
-                            }
-                            else -> false
+                        } else {
+                            false
                         }
                     } else {
                         false
@@ -424,6 +484,22 @@ fun PlayerScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
+                }
+            }
+
+            if (numberBuffer.isNotEmpty()) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 22.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        numberBuffer,
+                        color = Accent,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
 

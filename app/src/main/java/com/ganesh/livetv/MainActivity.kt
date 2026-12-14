@@ -460,6 +460,7 @@ private fun GaneshLiveTvApp(
             epgProgrammes = epg[resolved.id].orEmpty(),
             holder = holder,
             isTv = isTv,
+            allChannels = channels,
             onExitPlayer = {
                 holder.stop()
                 miniChannel = null

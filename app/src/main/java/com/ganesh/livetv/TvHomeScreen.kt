@@ -4,6 +4,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -79,6 +83,18 @@ fun TvHomeScreen(
 ) {
     val firstFocusRequester = remember { FocusRequester() }
     var focusDone by remember { mutableStateOf(false) }
+    var numberBuffer by remember { mutableStateOf("") }
+    LaunchedEffect(numberBuffer) {
+        if (numberBuffer.isNotEmpty()) {
+            delay(1500)
+            val n = numberBuffer.toIntOrNull()
+            numberBuffer = ""
+            if (n != null && channels.isNotEmpty()) {
+                val idx = n - 1
+                if (idx in channels.indices) onPlay(channels[idx], channels)
+            }
+        }
+    }
 
     fun requestInitialFocus(target: FocusRequester) {
         if (focusDone) return
@@ -120,8 +136,36 @@ fun TvHomeScreen(
     }
     val firstSectionHasFocusTarget = sections.isNotEmpty()
 
+    Box(Modifier.fillMaxSize().background(Bg)) {
     Column(
-        Modifier.fillMaxSize().background(Bg).statusBarsPadding().padding(horizontal = 32.dp),
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 32.dp)
+            .onKeyEvent { event ->
+                // Remote digit entry: type a channel number (guide position)
+                // and it jumps straight to that channel after a short pause.
+                if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                    val digit = when (event.key) {
+                        androidx.compose.ui.input.key.Key.Zero, androidx.compose.ui.input.key.Key.NumPad0 -> '0'
+                        androidx.compose.ui.input.key.Key.One, androidx.compose.ui.input.key.Key.NumPad1 -> '1'
+                        androidx.compose.ui.input.key.Key.Two, androidx.compose.ui.input.key.Key.NumPad2 -> '2'
+                        androidx.compose.ui.input.key.Key.Three, androidx.compose.ui.input.key.Key.NumPad3 -> '3'
+                        androidx.compose.ui.input.key.Key.Four, androidx.compose.ui.input.key.Key.NumPad4 -> '4'
+                        androidx.compose.ui.input.key.Key.Five, androidx.compose.ui.input.key.Key.NumPad5 -> '5'
+                        androidx.compose.ui.input.key.Key.Six, androidx.compose.ui.input.key.Key.NumPad6 -> '6'
+                        androidx.compose.ui.input.key.Key.Seven, androidx.compose.ui.input.key.Key.NumPad7 -> '7'
+                        androidx.compose.ui.input.key.Key.Eight, androidx.compose.ui.input.key.Key.NumPad8 -> '8'
+                        androidx.compose.ui.input.key.Key.Nine, androidx.compose.ui.input.key.Key.NumPad9 -> '9'
+                        else -> null
+                    }
+                    if (digit != null) {
+                        if (numberBuffer.length < 3) numberBuffer += digit
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            },
     ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,6 +261,18 @@ fun TvHomeScreen(
                     }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+    }
+
+        if (numberBuffer.isNotEmpty()) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+            ) {
+                Text(numberBuffer, color = Accent, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
