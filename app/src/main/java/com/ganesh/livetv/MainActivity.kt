@@ -360,9 +360,13 @@ private fun GaneshLiveTvApp(
         }
     }
 
-    // EPG: load fresh cache instantly, refresh in background when stale.
+    // EPG: show cache instantly; refresh (download+parse) deferred on TV so
+    // first navigation/playback on slow boxes isn't fighting the parser.
     LaunchedEffect(channels) {
         if (channels.isEmpty()) return@LaunchedEffect
+        val cached = withContext(Dispatchers.IO) { Epg.loadCached(context) }
+        if (cached.isNotEmpty()) epg = cached
+        if (isTv) delay(20_000)
         val loaded = withContext(Dispatchers.IO) { Epg.load(context, channels) }
         if (loaded.isNotEmpty()) epg = loaded
     }

@@ -8,9 +8,14 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+
+/** Caps concurrent logo fetches/decodes so slow devices don't jank on scroll. */
+private val logoSemaphore = Semaphore(4)
 
 /** In-process logo cache (192 entries, size counted in KiB). Logos are small PNG/JPGs. */
 private val logoCache = object : LruCache<String, Bitmap>(192) {
@@ -33,7 +38,9 @@ fun rememberLogoBitmap(logoUrl: String?): ImageBitmap? {
             value = it.asImageBitmap()
             return@produceState
         }
-        val bitmap = withContext(Dispatchers.IO) { loadLogo(logoUrl) }
+        val bitmap = withContext(Dispatchers.IO) {
+            logoSemaphore.withPermit { loadLogo(logoUrl) }
+        }
         if (bitmap != null) {
             logoCache.put(logoUrl, bitmap)
             value = bitmap.asImageBitmap()

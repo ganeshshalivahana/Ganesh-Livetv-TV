@@ -76,6 +76,12 @@ object Epg {
     fun formatTime(ms: Long): String =
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(java.util.Date(ms))
 
+    /** Instant cached programmes (any age), empty if no cache yet. */
+    fun loadCached(context: Context): Map<String, List<Programme>> {
+        val cached = readCache(File(context.filesDir, CACHE_FILE)) ?: return emptyMap()
+        return cached.second
+    }
+
     /** (now, next) programme pair at [nowMs], either may be null. */
     fun nowAndNext(programmes: List<Programme>, nowMs: Long): Pair<Programme?, Programme?> {
         if (programmes.isEmpty()) return null to null

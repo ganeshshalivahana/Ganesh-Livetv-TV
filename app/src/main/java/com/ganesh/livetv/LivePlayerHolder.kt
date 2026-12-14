@@ -13,6 +13,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.effect.Brightness
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.LanczosResample
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -33,20 +34,27 @@ private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
     ),
 )
 
-/** HD-enhance chain: Lanczos upscale + mild contrast/brightness (built-ins only).
- *  TV boxes get a gentler 720p cap — weak GPUs stutter at 1440p processing. */
-fun enhanceEffects(isTv: Boolean = false): List<Effect> = listOf(
-    if (isTv) LanczosResample.scaleToFit(1280, 720) else LanczosResample.scaleToFit(2560, 1440),
-    Contrast(1.15f),
-    Brightness(0.02f),
-)
+/**
+ * HD-enhance chain. TV boxes get contrast/brightness only (Lanczos resample
+ * is too heavy for weak TV GPUs); phones get Lanczos upscale + contrast.
+ */
+fun enhanceEffects(isTv: Boolean = false): List<Effect> =
+    if (isTv) {
+        listOf(Contrast(1.15f), Brightness(0.02f))
+    } else {
+        listOf(
+            LanczosResample.scaleToFit(2560, 1440),
+            Contrast(1.15f),
+            Brightness(0.02f),
+        )
+    }
 
 /**
  * Owns the single ExoPlayer instance for the whole app so playback can
- * continue in the mini-player while the guide is visible. Handles
- * highest-quality track selection, HD-enhance effects with self-healing
- * fallback, behind-live-window recovery, backup-stream fallback, and
- * stream-health reporting.
+ * continue in the mini-player while the guide is visible. Channel switches
+ * reuse the same player (fast path) unless HTTP headers change, which keeps
+ * zap latency low. Handles enhance self-healing, behind-live-window
+ * recovery, backup-stream fallback, and stream-health reporting.
  */
 class LivePlayerHolder(
     context: Context,
@@ -80,6 +88,7 @@ class LivePlayerHolder(
     private var currentUrl: String? = null
     private var currentUseEffects = false
     private var healthyReported = false
+    private var appliedHeaderKey: String? = null
 
     fun play(ch: Channel) {
         val existing = player
@@ -90,11 +99,19 @@ class LivePlayerHolder(
         altIndex = 0
         behindRetries = 0
         enhanceDroppedForChannel = false
+        healthyReported = false
         error = null
         isBuffering = true
         isPlaying = false
         channel = ch
-        startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
+        if (existing != null && appliedHeaderKey == headerKey(ch)) {
+            // Fast path: same headers (the vast majority of channels) — swap
+            // the media item on the existing player instead of rebuilding it.
+            currentUseEffects = store.enhanceEnabled()
+            reload(existing, urlAt(ch, 0))
+        } else {
+            startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
+        }
     }
 
     fun togglePlay() {
@@ -109,7 +126,13 @@ class LivePlayerHolder(
         enhanceDroppedForChannel = false
         error = null
         isBuffering = true
-        startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
+        val existing = player
+        if (existing != null && appliedHeaderKey == headerKey(ch)) {
+            currentUseEffects = store.enhanceEnabled()
+            reload(existing, urlAt(ch, 0))
+        } else {
+            startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
+        }
     }
 
     fun setEnhance(on: Boolean) {
@@ -128,20 +151,35 @@ class LivePlayerHolder(
         player = null
         channel = null
         currentUrl = null
+        appliedHeaderKey = null
         isPlaying = false
         isBuffering = false
         error = null
     }
+
+    private fun headerKey(ch: Channel): String =
+        (ch.userAgent ?: DEFAULT_STREAM_UA) + "|" + (ch.referrer ?: "")
 
     private fun urlAt(ch: Channel, index: Int): String {
         val all = listOf(ch.url) + STREAM_FALLBACKS[ch.id].orEmpty()
         return all.getOrElse(index) { ch.url }
     }
 
+    private fun reload(p: ExoPlayer, url: String) {
+        currentUrl = url
+        healthyReported = false
+        error = null
+        isBuffering = true
+        p.setMediaItem(MediaItem.fromUri(url))
+        p.prepare()
+        p.playWhenReady = true
+    }
+
     private fun startPlayer(ch: Channel, url: String, useEffects: Boolean) {
         currentUseEffects = useEffects
         currentUrl = url
         healthyReported = false
+        appliedHeaderKey = headerKey(ch)
         player?.release()
 
         val headers = mutableMapOf<String, String>()
@@ -155,14 +193,21 @@ class LivePlayerHolder(
         val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val created = ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(
+                // Fast first frame for live: small startup buffer, time-priority.
+                DefaultLoadControl.Builder()
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .setBufferDurationsMs(4_000, 15_000, 1_000, 2_000)
+                    .build(),
+            )
             .setTrackSelector(
                 DefaultTrackSelector(appContext).apply {
-                    // Always prefer the highest-quality track the source offers.
+                    // Allow up to 8K30/4K120 tracks; adaptive selection picks a
+                    // fast-start track and ramps up (no forced-highest stall).
                     setParameters(
                         buildUponParameters()
                             .setMaxVideoSize(7680, 4320)
                             .setMaxVideoFrameRate(120)
-                            .setForceHighestSupportedBitrate(true)
                             .build(),
                     )
                 },
@@ -176,9 +221,10 @@ class LivePlayerHolder(
                         if (state == Player.STATE_READY) {
                             isBuffering = false
                             error = null
-                            if (!healthyReported) {
+                            val chNow = channel
+                            if (!healthyReported && chNow != null) {
                                 healthyReported = true
-                                onHealthy(ch.id)
+                                onHealthy(chNow.id)
                             }
                         }
                     }
@@ -188,8 +234,10 @@ class LivePlayerHolder(
                     }
 
                     override fun onPlayerError(playerError: PlaybackException) {
+                        val chNow = channel ?: return
+                        val p = player ?: return
                         val code = playerError.errorCode
-                        // Self-healing: effects failed -> recreate plain once.
+                        // Self-healing: effects failed -> drop them and reload.
                         if (currentUseEffects && !enhanceDroppedForChannel &&
                             (code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
                                 code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
@@ -198,26 +246,28 @@ class LivePlayerHolder(
                             enhanceDroppedForChannel = true
                             store.setEnhanceEnabled(false)
                             onEnhanceDropped()
-                            startPlayer(ch, url, useEffects = false)
+                            currentUseEffects = false
+                            runCatching { p.setVideoEffects(emptyList()) }
+                            reload(p, urlAt(chNow, altIndex))
                             return
                         }
                         if (code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && behindRetries < 3) {
                             behindRetries++
-                            startPlayer(ch, url, currentUseEffects)
+                            runCatching { p.seekToDefaultPosition() }
                             return
                         }
                         // Backup stream fallback.
-                        val alts = STREAM_FALLBACKS[ch.id].orEmpty()
+                        val alts = STREAM_FALLBACKS[chNow.id].orEmpty()
                         if (altIndex < alts.size) {
                             altIndex++
                             behindRetries = 0
-                            startPlayer(ch, urlAt(ch, altIndex), currentUseEffects)
+                            reload(p, urlAt(chNow, altIndex))
                             return
                         }
                         isBuffering = false
                         error = playerError.errorCodeName + ": " +
                             (playerError.cause?.message ?: playerError.message ?: "Stream unavailable")
-                        onBroken(ch.id)
+                        onBroken(chNow.id)
                     }
                 })
                 if (useEffects) {
