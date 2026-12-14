@@ -271,7 +271,10 @@ fun SplitBrowseHome(
             Spacer(Modifier.height(14.dp))
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                if (maxWidth < 600.dp) {
+                // Portrait phones (narrow + tall): preview on top, list below.
+                // Short/wide screens (small landscape phones, TVs): side-by-side
+                // split, otherwise a 16:9 preview would eat the whole height.
+                if (maxWidth < 600.dp && maxHeight >= 450.dp) {
                     // Portrait phone: preview on top, channel list below.
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         PreviewPane(
