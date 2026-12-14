@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -71,9 +72,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.effect.Brightness
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.LanczosResample
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -85,6 +91,17 @@ import kotlinx.coroutines.delay
 private const val DEFAULT_STREAM_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
 
+/**
+ * HD-enhance chain: Lanczos upscale resampling (sharper than GPU bilinear
+ * scaling) + mild contrast/brightness. Built-in effects only — no custom
+ * shaders — and the player drops them automatically on any processing error.
+ */
+private fun enhanceEffects(): List<Effect> = listOf(
+    LanczosResample.scaleToFit(2560, 1440),
+    Contrast(1.15f),
+    Brightness(0.02f),
+)
+
 @Composable
 fun PlayerScreen(
     channel: Channel,
@@ -92,6 +109,8 @@ fun PlayerScreen(
     isFavorite: Boolean,
     onToggleFavorite: (Channel) -> Unit,
     onChannelChange: (Channel) -> Unit,
+    enhanceEnabled: Boolean,
+    onEnhanceChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -105,6 +124,8 @@ fun PlayerScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var retryCount by remember { mutableIntStateOf(0) }
     var behindLiveRetries by remember { mutableIntStateOf(0) }
+    var enhanceDropped by remember { mutableStateOf(false) }
+    val enhanceState by androidx.compose.runtime.rememberUpdatedState(enhanceEnabled)
 
     fun setFullscreen(value: Boolean) {
         isFullscreen = value
@@ -155,6 +176,7 @@ fun PlayerScreen(
     }
     LaunchedEffect(channel.url) {
         behindLiveRetries = 0
+        enhanceDropped = false
     }
 
     val player = remember(channel.url, channel.referrer, channel.userAgent, retryCount) {
@@ -169,6 +191,19 @@ fun PlayerScreen(
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setTrackSelector(
+                DefaultTrackSelector(context).apply {
+                    // Always prefer the highest-quality track the source offers
+                    // (up to 8K30 / 4K120) instead of capping at screen size.
+                    setParameters(
+                        buildUponParameters()
+                            .setMaxVideoSize(7680, 4320)
+                            .setMaxVideoFrameRate(120)
+                            .setForceHighestSupportedBitrate(true)
+                            .build(),
+                    )
+                },
+            )
             .build()
             .apply {
                 setHandleAudioBecomingNoisy(true)
@@ -186,6 +221,20 @@ fun PlayerScreen(
                     }
 
                     override fun onPlayerError(playerError: PlaybackException) {
+                        // Self-healing: if the enhance effects ever fail on this
+                        // stream/device, drop them and recreate a plain player
+                        // instead of dead-ending on the error panel.
+                        val code = playerError.errorCode
+                        if (enhanceState && !enhanceDropped &&
+                            (code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+                                code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+                                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+                        ) {
+                            enhanceDropped = true
+                            onEnhanceChange(false)
+                            retryCount++
+                            return
+                        }
                         // Some live streams slide their DVR window past the playhead
                         // (ERROR_CODE_BEHIND_LIVE_WINDOW). Recreating the player
                         // re-joins at the live edge instead of dead-ending on the
@@ -202,6 +251,9 @@ fun PlayerScreen(
                             (playerError.cause?.message ?: playerError.message ?: "Stream unavailable")
                     }
                 })
+                if (enhanceEnabled) {
+                    runCatching { setVideoEffects(enhanceEffects()) }
+                }
                 setMediaItem(MediaItem.fromUri(channel.url))
                 prepare()
                 playWhenReady = true
@@ -339,6 +391,20 @@ fun PlayerScreen(
                     Spacer(Modifier.width(8.dp))
                     CircleIconButton(onClick = { zap(1) }) {
                         Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(onClick = {
+                        val v = !enhanceEnabled
+                        onEnhanceChange(v)
+                        runCatching {
+                            player.setVideoEffects(if (v) enhanceEffects() else emptyList())
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.AutoFixHigh,
+                            contentDescription = "HD enhance",
+                            tint = if (enhanceEnabled) Accent else Color.White.copy(alpha = 0.6f),
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     if (channel.quality.isNotBlank()) {

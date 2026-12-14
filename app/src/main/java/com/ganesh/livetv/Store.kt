@@ -27,9 +27,18 @@ class Store(context: Context) {
         return next
     }
 
+    /** HD-enhance (Lanczos upscale + contrast) preference. Default ON; the
+     *  player auto-disables it for a channel if processing ever fails. */
+    fun enhanceEnabled(): Boolean = prefs.getBoolean(KEY_ENHANCE, true)
+
+    fun setEnhanceEnabled(value: Boolean) {
+        prefs.edit().putBoolean(KEY_ENHANCE, value).apply()
+    }
+
     companion object {
         private const val KEY_FAVORITES = "favorites"
         private const val KEY_RECENTS = "recents"
+        private const val KEY_ENHANCE = "enhance"
         private const val MAX_RECENTS = 24
     }
 }

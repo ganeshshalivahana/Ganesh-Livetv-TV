@@ -133,6 +133,7 @@ private fun GaneshLiveTvApp(
     var isCustom by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(store.favorites()) }
     var recents by remember { mutableStateOf(store.recents()) }
+    var enhanceEnabled by remember { mutableStateOf(store.enhanceEnabled()) }
 
     var query by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf(GROUP_ALL) }
@@ -293,6 +294,11 @@ private fun GaneshLiveTvApp(
             queue = playQueue.ifEmpty { listOf(resolved) },
             isFavorite = resolved.id in favorites,
             onToggleFavorite = { toggleFavorite(it) },
+            enhanceEnabled = enhanceEnabled,
+            onEnhanceChange = { v ->
+                enhanceEnabled = v
+                store.setEnhanceEnabled(v)
+            },
             onChannelChange = { play(it, playQueue) },
             onBack = { playing = null },
         )

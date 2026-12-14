@@ -116,6 +116,25 @@ and then **removed entirely at the user's request** — playlist entries,
 WebView player screen, and guide badge all deleted. Sun Gemini TV
 (native HLS via ridsys) remains and plays in the native player.
 
+## Round 6 — HD enhance / upscale (2026-12-14)
+
+- All channels now request the **highest-quality track** the source
+  offers (`DefaultTrackSelector`: max 7680×4320, 120fps,
+  force-highest-bitrate) instead of capping at screen size.
+- **HD enhance** (wand button in player controls, ON by default,
+  persisted): Media3 built-in effects chain — `LanczosResample`
+  upscale (≤2560×1440 texture) + `Contrast(1.15)` + `Brightness(0.02)`
+  via `setVideoEffects`. No custom shaders.
+- **Self-healing:** on `VIDEO_FRAME_PROCESSING_FAILED` /
+  `PROCESSOR_INIT_FAILED` / `BEHIND_LIVE_WINDOW` with enhance on, the
+  player drops effects and recreates plain (capped retries) instead of
+  erroring — playback can never dead-end because of enhance.
+- Verified on-device (Sun Gemini 576p source): 30s+ smooth playback
+  with enhance on, no processing errors in logcat, toggle off/on
+  only brief rebuffer, no crashes. Note sources themselves are
+  SD/HD (≤1080p); enhance sharpens/upscales presentation — it cannot
+  invent detail beyond the source, and the phone panel is ~1.5K.
+
 ## Notes / limits
 
 - Stream availability is whatever the playlist points at — dead or
