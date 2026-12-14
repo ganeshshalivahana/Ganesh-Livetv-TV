@@ -74,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -220,6 +221,7 @@ private fun GaneshLiveTvApp(
     var showGuide by remember { mutableStateOf(false) }
     val gridFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val railFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var autoFocusDone by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
 
@@ -334,7 +336,8 @@ private fun GaneshLiveTvApp(
     // pops the keyboard. Retries until the target is composed/attached.
     LaunchedEffect(isTv, channels.isNotEmpty()) {
         if (isTv && channels.isNotEmpty()) {
-            repeat(6) {
+            repeat(20) {
+                if (autoFocusDone) return@LaunchedEffect
                 val ok = try {
                     railFocusRequester.requestFocus()
                     true
@@ -346,8 +349,11 @@ private fun GaneshLiveTvApp(
                         false
                     }
                 }
-                if (ok) return@LaunchedEffect
-                delay(500)
+                if (ok) {
+                    autoFocusDone = true
+                    return@LaunchedEffect
+                }
+                delay(700)
             }
         }
     }
@@ -618,7 +624,17 @@ private fun GaneshLiveTvApp(
                     RailSection(
                         "Continue Watching",
                         continueChannels,
-                        firstItemModifier = Modifier.focusRequester(railFocusRequester),
+                        firstItemModifier = Modifier
+                            .focusRequester(railFocusRequester)
+                            .onPlaced {
+                                if (isTv && !autoFocusDone) {
+                                    autoFocusDone = true
+                                    try {
+                                        railFocusRequester.requestFocus()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
                     ) { play(it, channels) }
                 }
                 val favChannels = channels.filter { it.id in favorites }
@@ -690,7 +706,21 @@ private fun GaneshLiveTvApp(
                                 programmes = epg[channel.id].orEmpty(),
                                 healthy = channel.id in healthyIds,
                                 broken = channel.id in brokenIds,
-                                modifier = if (index == 0) Modifier.focusRequester(gridFocusRequester) else Modifier,
+                                modifier = if (index == 0) {
+                                    Modifier
+                                        .focusRequester(gridFocusRequester)
+                                        .onPlaced {
+                                            if (isTv && !autoFocusDone) {
+                                                autoFocusDone = true
+                                                try {
+                                                    gridFocusRequester.requestFocus()
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                        }
+                                } else {
+                                    Modifier
+                                },
                                 onToggleFavorite = { toggleFavorite(channel) },
                                 onClick = { play(channel, displayed) },
                             )
