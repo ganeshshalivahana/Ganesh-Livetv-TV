@@ -29,9 +29,6 @@ private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
     "NewsX.in@SD" to listOf(
         "https://mumt01.tangotv.in/O5aw8Zn3NEWSX/index.m3u8",
     ),
-    "ZeeTelugu.in@HD" to listOf(
-        "https://da86m1sqpm3o0.cloudfront.net/260723/smil:zeetelugu.smil/playlist.m3u8",
-    ),
 )
 
 /**

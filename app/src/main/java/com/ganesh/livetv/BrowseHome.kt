@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,6 +96,7 @@ fun SplitBrowseHome(
     onWatch: (Channel, List<Channel>) -> Unit,
     onOpenGuide: () -> Unit,
     onOpenTheme: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -214,6 +216,10 @@ fun SplitBrowseHome(
                 Spacer(Modifier.width(8.dp))
                 GlassCircleButton(onClick = onOpenGuide, size = if (isTv) 50.dp else 44.dp) {
                     Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                GlassCircleButton(onClick = onOpenSettings, size = if (isTv) 50.dp else 44.dp) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = TextPrimary, modifier = Modifier.size(24.dp))
                 }
             }
 

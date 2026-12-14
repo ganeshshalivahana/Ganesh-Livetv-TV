@@ -60,6 +60,10 @@ class Store(context: Context) {
         prefs.edit().putStringSet(KEY_REMINDERS, next).apply()
     }
 
+    fun clearReminders() {
+        prefs.edit().remove(KEY_REMINDERS).apply()
+    }
+
     fun reminderKey(channelId: String, startMs: Long, title: String): String =
         "$channelId|$startMs|${Uri.encode(title)}"
 

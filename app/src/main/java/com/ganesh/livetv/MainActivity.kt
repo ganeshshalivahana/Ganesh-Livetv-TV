@@ -199,11 +199,13 @@ private fun GaneshLiveTvApp(
         LivePlayerHolder(
             context,
             store,
-            onHealthy = {
+            onHealthy = { id ->
+                store.markHealthy(id)
                 healthyIds = store.healthyIds()
                 brokenIds = store.brokenIds()
             },
-            onBroken = {
+            onBroken = { id ->
+                store.markBroken(id)
                 healthyIds = store.healthyIds()
                 brokenIds = store.brokenIds()
             },
@@ -220,6 +222,7 @@ private fun GaneshLiveTvApp(
     var playQueue by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
     var remindersTick by remember { mutableStateOf(0) }
@@ -399,6 +402,21 @@ private fun GaneshLiveTvApp(
         remindersTick++
     }
 
+    fun clearAllReminders() {
+        val byId = channels.associateBy { it.id }
+        store.reminders().forEach { key ->
+            val parts = key.split("|", limit = 3)
+            if (parts.size == 3) {
+                val startMs = parts[1].toLongOrNull() ?: return@forEach
+                val title = Uri.decode(parts[2])
+                val chName = byId[parts[0]]?.name ?: parts[0]
+                ReminderScheduler.cancel(context, parts[0], chName, title, startMs)
+            }
+        }
+        store.clearReminders()
+        remindersTick++
+    }
+
     // Deep links from shortcuts / widgets / reminders.
     LaunchedEffect(channels, pendingOpenChannel) {
         val id = pendingOpenChannel ?: return@LaunchedEffect
@@ -478,6 +496,52 @@ private fun GaneshLiveTvApp(
         return
     }
 
+    if (showSettings) {
+        SettingsScreen(
+            channels = channels,
+            isCustom = isCustom,
+            accentName = accentName,
+            favoritesCount = favorites.size,
+            enhanceEnabled = enhanceEnabled,
+            isTv = isTv,
+            onEnhanceChange = { v ->
+                enhanceEnabled = v
+                store.setEnhanceEnabled(v)
+                holder.setEnhance(v)
+            },
+            onOpenFile = { filePicker.launch(arrayOf("*/*")) },
+            onOpenUrl = { showUrlDialog = true },
+            onResetBuiltIn = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { File(context.filesDir, CUSTOM_PLAYLIST).delete() }
+                    loadBuiltIn()
+                    toast("Back to the built-in playlist")
+                }
+            },
+            onOpenGuide = {
+                showSettings = false
+                showGuide = true
+            },
+            onOpenTheme = { showThemeDialog = true },
+            onClearEpgCache = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { File(context.filesDir, "epg_cache.tsv").delete() }
+                    toast("Guide cache cleared - it will reload")
+                }
+            },
+            onClearReminders = {
+                clearAllReminders()
+                toast("All programme reminders cleared")
+            },
+            onPlayChannel = { ch ->
+                showSettings = false
+                play(ch, channels)
+            },
+            onBack = { showSettings = false },
+        )
+        return
+    }
+
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
 
     if (isTv) {
@@ -496,6 +560,7 @@ private fun GaneshLiveTvApp(
             onPlay = { ch, queue -> play(ch, queue) },
             onOpenGuide = { showGuide = true },
             onOpenTheme = { showThemeDialog = true },
+            onOpenSettings = { showSettings = true },
             onToggleFavorite = { toggleFavorite(it) },
         )
 
@@ -542,25 +607,7 @@ private fun GaneshLiveTvApp(
                     onWatch = { ch, queue -> play(ch, queue) },
                     onOpenGuide = { showGuide = true },
                     onOpenTheme = { showThemeDialog = true },
-                    headerActions = {
-                        IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = "Open playlist file", tint = Accent)
-                        }
-                        IconButton(onClick = { showUrlDialog = true }) {
-                            Icon(Icons.Filled.Link, contentDescription = "Add playlist URL", tint = Accent)
-                        }
-                        if (isCustom) {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { File(context.filesDir, CUSTOM_PLAYLIST).delete() }
-                                    loadBuiltIn()
-                                    toast("Back to the built-in playlist")
-                                }
-                            }) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Reset to built-in playlist", tint = Accent)
-                            }
-                        }
-                    },
+                    onOpenSettings = { showSettings = true },
                 )
             }
         }
