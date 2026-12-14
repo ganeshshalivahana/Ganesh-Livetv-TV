@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -214,6 +216,7 @@ private fun GaneshLiveTvApp(
     var playQueue by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
+    val gridFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
 
@@ -321,6 +324,17 @@ private fun GaneshLiveTvApp(
     LaunchedEffect(Unit) {
         Accent = AccentPacks.firstOrNull { it.first == accentName }?.second ?: Accent
         loadBuiltIn()
+    }
+
+    // On TV, land focus on the first channel card (not the search field,
+    // which would trap D-pad down keys and pop the keyboard).
+    LaunchedEffect(isTv, channels.isNotEmpty()) {
+        if (isTv && channels.isNotEmpty()) {
+            try {
+                gridFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     // EPG: load fresh cache instantly, refresh in background when stale.
@@ -637,13 +651,14 @@ private fun GaneshLiveTvApp(
                         contentPadding = PaddingValues(bottom = 28.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(displayed, key = { it.id }) { channel ->
+                        itemsIndexed(displayed, key = { _, item -> item.id }) { index, channel ->
                             ChannelCard(
                                 channel = channel,
                                 isFavorite = channel.id in favorites,
                                 programmes = epg[channel.id].orEmpty(),
                                 healthy = channel.id in healthyIds,
                                 broken = channel.id in brokenIds,
+                                modifier = if (index == 0) Modifier.focusRequester(gridFocusRequester) else Modifier,
                                 onToggleFavorite = { toggleFavorite(channel) },
                                 onClick = { play(channel, displayed) },
                             )
@@ -864,6 +879,7 @@ private fun ChannelCard(
     programmes: List<Programme> = emptyList(),
     healthy: Boolean = false,
     broken: Boolean = false,
+    modifier: Modifier = Modifier,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -874,7 +890,7 @@ private fun ChannelCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = SurfaceCard,
-        modifier = Modifier
+        modifier = modifier
             .clickable(onClick = onClick)
             .onFocusChanged { focused = it.isFocused }
             .then(
