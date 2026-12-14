@@ -141,10 +141,12 @@ fun MultiViewScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp)
                 .onKeyEvent { event ->
+                    // Left/Right stay free for D-pad focus movement between
+                    // tiles; CH+/- zaps the focused tile's channel instead.
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
-                            Key.DirectionLeft -> { cycleTile(-1); true }
-                            Key.DirectionRight -> { cycleTile(1); true }
+                            Key.ChannelUp -> { cycleTile(-1); true }
+                            Key.ChannelDown -> { cycleTile(1); true }
                             else -> false
                         }
                     } else {
@@ -161,7 +163,7 @@ fun MultiViewScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Multi-view", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(
-                        "Left/Right changes focused tile · OK toggles its sound",
+                        "Arrows move between tiles · CH+ / CH- changes channel · OK toggles sound",
                         color = TextMuted,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -239,12 +241,7 @@ fun MultiViewScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (players[k].playbackState == androidx.media3.common.Player.STATE_BUFFERING) {
-                                        CircularProgressIndicator(
-                                            color = Accent,
-                                            modifier = Modifier.align(Alignment.Center).size(36.dp),
-                                        )
-                                    }
+
                                 } else {
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         Text("No channel", color = TextMuted, fontSize = 14.sp)

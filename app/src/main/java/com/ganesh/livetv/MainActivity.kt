@@ -977,10 +977,11 @@ private fun GaneshLiveTvApp(
             channels = visibleChannels,
             epg = epg,
             store = store,
+            recents = recents,
             onBack = { showGuide = false },
             onPlay = { ch ->
                 showGuide = false
-                play(ch, channels)
+                play(ch, visibleChannels)
             },
         )
         return

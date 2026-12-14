@@ -146,6 +146,7 @@ fun GlassCircleButton(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     tintColor: Color? = null,
+    onFocusGained: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -160,7 +161,10 @@ fun GlassCircleButton(
         modifier = modifier
             .size(size)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocusGained?.invoke()
+            }
             .liquidGlass(CircleShape, tintColor = tintColor, pressed = pressed, elevated = true)
             .then(if (focused) Modifier.border(2.dp, Accent, CircleShape) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),

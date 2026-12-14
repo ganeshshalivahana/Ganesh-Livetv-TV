@@ -424,7 +424,7 @@ fun PlayerScreen(
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircleIconButton(onClick = { if (isFullscreen) setFullscreen(false) else onBack() }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { if (isFullscreen) setFullscreen(false) else onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Spacer(Modifier.width(10.dp))
@@ -455,14 +455,14 @@ fun PlayerScreen(
                             maxLines = 1,
                         )
                     }
-                    CircleIconButton(onClick = { onToggleFavorite(channel) }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { onToggleFavorite(channel) }) {
                         Icon(
                             if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
                             contentDescription = "Favorite",
                             tint = if (isFavorite) Accent else Color.White,
                         )
                     }
-                    CircleIconButton(onClick = {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
                         try {
                             activity?.enterPictureInPictureMode(
                                 PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
@@ -473,7 +473,7 @@ fun PlayerScreen(
                     }) {
                         Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
                     }
-                    CircleIconButton(onClick = { setFullscreen(!isFullscreen) }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { setFullscreen(!isFullscreen) }) {
                         Icon(
                             if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                             contentDescription = "Fullscreen",
@@ -487,11 +487,12 @@ fun PlayerScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircleIconButton(onClick = { zap(-1) }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { zap(-1) }) {
                         Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
                     }
                     Spacer(Modifier.width(8.dp))
                     CircleIconButton(
+                        onFocusGained = { controlsTick++ },
                         onClick = { holder.togglePlay() },
                         modifier = Modifier.focusRequester(playFocusRequester),
                     ) {
@@ -502,11 +503,11 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { zap(1) }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { zap(1) }) {
                         Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
                         val v = !enhanceEnabled
                         onEnhanceChange(v)
                         runCatching {
@@ -520,7 +521,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { showSleepDialog = true }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { showSleepDialog = true }) {
                         Icon(
                             Icons.Filled.Bedtime,
                             contentDescription = "Sleep timer",
@@ -528,7 +529,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(onClick = { audioOnly = !audioOnly }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { audioOnly = !audioOnly }) {
                         Icon(
                             Icons.Filled.MusicNote,
                             contentDescription = "Audio only",
@@ -536,7 +537,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onClick = { holder.seekBy(-30_000) }) {
+                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { holder.seekBy(-30_000) }) {
                         Icon(
                             Icons.Filled.FastRewind,
                             contentDescription = "Back 30 seconds",
@@ -544,7 +545,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onClick = { holder.seekToLive() }) {
+                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { holder.seekToLive() }) {
                         Icon(
                             Icons.Filled.LiveTv,
                             contentDescription = "Back to live",
@@ -552,7 +553,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onClick = { showQualityDialog = true }) {
+                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { showQualityDialog = true }) {
                         Icon(
                             Icons.Filled.HighQuality,
                             contentDescription = "Quality",
@@ -560,7 +561,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onClick = { showTracksDialog = true }) {
+                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { showTracksDialog = true }) {
                         Icon(
                             Icons.Filled.Audiotrack,
                             contentDescription = "Audio and subtitle tracks",
@@ -568,7 +569,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onClick = {
+                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = {
                         if (Recorder.isRecording) {
                             Recorder.stop()
                             Toast.makeText(
@@ -1172,9 +1173,10 @@ private fun CircleIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: androidx.compose.ui.unit.Dp = 48.dp,
+    onFocusGained: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    GlassCircleButton(onClick = onClick, modifier = modifier, size = size) {
+    GlassCircleButton(onClick = onClick, modifier = modifier, size = size, onFocusGained = onFocusGained) {
         content()
     }
 }
