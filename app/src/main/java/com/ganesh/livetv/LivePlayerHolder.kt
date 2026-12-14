@@ -33,9 +33,10 @@ private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
     ),
 )
 
-/** HD-enhance chain: Lanczos upscale + mild contrast/brightness (built-ins only). */
-fun enhanceEffects(): List<Effect> = listOf(
-    LanczosResample.scaleToFit(2560, 1440),
+/** HD-enhance chain: Lanczos upscale + mild contrast/brightness (built-ins only).
+ *  TV boxes get a gentler 720p cap — weak GPUs stutter at 1440p processing. */
+fun enhanceEffects(isTv: Boolean = false): List<Effect> = listOf(
+    if (isTv) LanczosResample.scaleToFit(1280, 720) else LanczosResample.scaleToFit(2560, 1440),
     Contrast(1.15f),
     Brightness(0.02f),
 )
@@ -55,6 +56,12 @@ class LivePlayerHolder(
     private val onEnhanceDropped: () -> Unit,
 ) {
     private val appContext = context.applicationContext
+
+    private val isTvDevice: Boolean = run {
+        val uiMode = appContext.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+        uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            appContext.packageManager.hasSystemFeature("android.software.leanback")
+    }
 
     var player: ExoPlayer? by mutableStateOf(null)
         private set
@@ -108,7 +115,7 @@ class LivePlayerHolder(
     fun setEnhance(on: Boolean) {
         currentUseEffects = on
         runCatching {
-            player?.setVideoEffects(if (on) enhanceEffects() else emptyList())
+            player?.setVideoEffects(if (on) enhanceEffects(isTvDevice) else emptyList())
         }
     }
 
@@ -214,7 +221,7 @@ class LivePlayerHolder(
                     }
                 })
                 if (useEffects) {
-                    runCatching { setVideoEffects(enhanceEffects()) }
+                    runCatching { setVideoEffects(enhanceEffects(isTvDevice)) }
                 }
                 setMediaItem(MediaItem.fromUri(url))
                 prepare()

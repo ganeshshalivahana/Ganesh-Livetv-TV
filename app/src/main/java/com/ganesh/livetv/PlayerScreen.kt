@@ -11,6 +11,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -109,6 +114,7 @@ fun PlayerScreen(
     epgProgrammes: List<Programme> = emptyList(),
     holder: LivePlayerHolder,
     isTv: Boolean = false,
+    onExitPlayer: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -193,7 +199,11 @@ fun PlayerScreen(
     }
 
     BackHandler {
-        if (isFullscreen) setFullscreen(false) else onBack()
+        when {
+            isTv -> onExitPlayer()
+            isFullscreen -> setFullscreen(false)
+            else -> onBack()
+        }
     }
 
     // Auto-hide controls a few seconds after they appear (while playing cleanly).
@@ -215,11 +225,27 @@ fun PlayerScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            modifier = if (isFullscreen) {
+            modifier = (if (isFullscreen) {
                 Modifier.fillMaxSize()
             } else {
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            }.background(Color.Black),
+            }).background(Color.Black)
+                .onKeyEvent { event ->
+                    // TV remote: channel up/down zaps when controls are hidden.
+                    if (isTv && !controlsVisible && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        when (event.key) {
+                            androidx.compose.ui.input.key.Key.DirectionDown -> {
+                                zap(1); true
+                            }
+                            androidx.compose.ui.input.key.Key.DirectionUp -> {
+                                zap(-1); true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
         ) {
             if (audioOnly) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

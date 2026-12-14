@@ -460,6 +460,11 @@ private fun GaneshLiveTvApp(
             epgProgrammes = epg[resolved.id].orEmpty(),
             holder = holder,
             isTv = isTv,
+            onExitPlayer = {
+                holder.stop()
+                miniChannel = null
+                playing = null
+            },
             onBack = {
                 // Back from player keeps playback going in the mini-player bar.
                 miniChannel = resolved
@@ -485,6 +490,23 @@ private fun GaneshLiveTvApp(
 
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
 
+    if (isTv) {
+        TvHomeScreen(
+            channels = channels,
+            groups = groups,
+            groupCounts = groupCounts,
+            selectedGroup = selectedGroup,
+            onGroupChange = { selectedGroup = it },
+            favorites = favorites,
+            healthyIds = healthyIds,
+            brokenIds = brokenIds,
+            recents = recents,
+            epg = epg,
+            onPlay = { ch, queue -> play(ch, queue) },
+            onOpenGuide = { showGuide = true },
+            onOpenTheme = { showThemeDialog = true },
+        )
+    } else {
     Box(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(Color(0xFF0D1320), Bg, Color(0xFF090D14))),
@@ -786,6 +808,8 @@ private fun GaneshLiveTvApp(
                 }
             }
         }
+    }
+
     }
 
     if (showThemeDialog) {
