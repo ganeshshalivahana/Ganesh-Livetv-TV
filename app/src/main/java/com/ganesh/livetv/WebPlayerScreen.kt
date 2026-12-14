@@ -69,8 +69,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
+// Mobile UA: SunNXT's mobile web player hydrates/interacts correctly in a
+// phone-width WebView (desktop UA caused React hydration errors and dead taps).
 private const val DESKTOP_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
 
 /**
  * Plays a channel that only exists inside a web player (SunNXT live pages for
@@ -166,6 +168,10 @@ fun WebPlayerScreen(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewHolder = this
+                            try {
+                                WebView.setWebContentsDebuggingEnabled(true)
+                            } catch (_: Exception) {
+                            }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.apply {
@@ -182,9 +188,41 @@ fun WebPlayerScreen(
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     progress = 100
+                                    android.util.Log.i("SunNXT-WV", "page finished: $url")
+                                }
+
+                                override fun onReceivedError(
+                                    v: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?,
+                                ) {
+                                    android.util.Log.e(
+                                        "SunNXT-WV",
+                                        "error ${error?.errorCode} ${error?.description} ${request?.url}",
+                                    )
+                                }
+
+                                override fun onReceivedHttpError(
+                                    v: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    errorResponse: android.webkit.WebResourceResponse?,
+                                ) {
+                                    android.util.Log.e(
+                                        "SunNXT-WV",
+                                        "http ${errorResponse?.statusCode} ${request?.url}",
+                                    )
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                                    android.util.Log.i(
+                                        "SunNXT-WV",
+                                        "console ${msg?.messageLevel()} ${msg?.message()}" +
+                                            " @${msg?.sourceId()}:${msg?.lineNumber()}",
+                                    )
+                                    return true
+                                }
+
                                 override fun onProgressChanged(v: WebView?, newProgress: Int) {
                                     progress = newProgress
                                 }
@@ -239,56 +277,35 @@ fun WebPlayerScreen(
                 )
             }
 
-            if (customView == null) {
-                Box(
-                    Modifier.fillMaxWidth().height(64.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
-                        .align(Alignment.TopCenter),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircleBtn(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    ChannelLogoTile(channel, size = 36.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            channel.name,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text("SunNXT · sign in free inside the player", color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, maxLines = 1)
-                    }
-                    CircleBtn(onClick = { zap(-1) }) {
-                        Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
-                    }
-                    CircleBtn(onClick = { zap(1) }) {
-                        Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
-                    }
-                    CircleBtn(onClick = { webViewHolder?.reload() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Reload", tint = Color.White)
-                    }
-                    CircleBtn(onClick = { setFullscreen(!isFullscreen) }) {
-                        Icon(
-                            if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                            contentDescription = "Fullscreen",
-                            tint = Color.White,
-                        )
-                    }
-                }
-            }
         }
 
         if (showChromeList) {
             Column(Modifier.fillMaxSize().background(Bg)) {
+                // App controls live BELOW the player so SunNXT's own page header
+                // (login/profile, search) stays fully tappable inside the WebView.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                    }
+                    IconButton(onClick = { zap(-1) }) {
+                        Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = TextPrimary)
+                    }
+                    IconButton(onClick = { zap(1) }) {
+                        Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = TextPrimary)
+                    }
+                    IconButton(onClick = { webViewHolder?.reload() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Reload page", tint = TextPrimary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text("SunNXT", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(onClick = { setFullscreen(true) }) {
+                        Icon(Icons.Filled.Fullscreen, contentDescription = "Fullscreen", tint = TextPrimary)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -296,7 +313,7 @@ fun WebPlayerScreen(
                     Column(Modifier.weight(1f)) {
                         Text(channel.name, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "Plays on SunNXT — sign in once with a free account inside the player; login stays saved.",
+                            "In the player above: scroll up a little, tap “Subscribe to Watch”, sign in free with your mobile number (OTP, no payment), then tap play. Login stays saved.",
                             color = TextMuted, fontSize = 12.sp,
                         )
                     }
