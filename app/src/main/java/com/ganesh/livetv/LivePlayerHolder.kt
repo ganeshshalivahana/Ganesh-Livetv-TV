@@ -166,8 +166,39 @@ class LivePlayerHolder(
         error = null
     }
 
+    /**
+     * Sun Gemini's only public feed (ridsys) delivers segments slower than
+     * its own ~2.8 Mbps bitrate and occasionally stalls one for 30s+, so it
+     * needs deep-buffer treatment: join ~75s behind the live edge with a
+     * 90s buffer cushion that absorbs server stalls instead of freezing.
+     * The "|slow-live" header-key suffix forces a player rebuild (with the
+     * matching load control / timeouts) only when entering/leaving it.
+     */
+    private fun isSlowLiveChannel(ch: Channel): Boolean = ch.id == "SunGemini.in@SD"
+
     private fun headerKey(ch: Channel): String =
-        (ch.userAgent ?: DEFAULT_STREAM_UA) + "|" + (ch.referrer ?: "")
+        (ch.userAgent ?: DEFAULT_STREAM_UA) + "|" + (ch.referrer ?: "") +
+            if (isSlowLiveChannel(ch)) "|slow-live" else ""
+
+    private fun mediaItemFor(url: String): MediaItem {
+        val ch = channel ?: return MediaItem.fromUri(url)
+        return if (isSlowLiveChannel(ch)) {
+            MediaItem.Builder()
+                .setUri(url)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(75_000)
+                        .setMinOffsetMs(30_000)
+                        .setMaxOffsetMs(120_000)
+                        .setMinPlaybackSpeed(0.92f)
+                        .setMaxPlaybackSpeed(1.15f)
+                        .build(),
+                )
+                .build()
+        } else {
+            MediaItem.fromUri(url)
+        }
+    }
 
     private fun urlAt(ch: Channel, index: Int): String {
         val all = listOf(ch.url) + STREAM_FALLBACKS[ch.id].orEmpty()
@@ -180,7 +211,7 @@ class LivePlayerHolder(
         error = null
         isBuffering = true
         p.volume = if (currentMuted) 0f else 1f
-        p.setMediaItem(MediaItem.fromUri(url))
+        p.setMediaItem(mediaItemFor(url))
         p.prepare()
         p.playWhenReady = true
     }
@@ -194,21 +225,31 @@ class LivePlayerHolder(
 
         val headers = mutableMapOf<String, String>()
         ch.referrer?.let { headers["Referer"] = it }
+        val slowLive = isSlowLiveChannel(ch)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(ch.userAgent ?: DEFAULT_STREAM_UA)
             .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(if (slowLive) 20_000 else 15_000)
+            .setReadTimeoutMs(if (slowLive) 30_000 else 15_000)
             .setAllowCrossProtocolRedirects(true)
         val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val created = ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(
-                // Fast first frame for live: small startup buffer, time-priority.
-                DefaultLoadControl.Builder()
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .setBufferDurationsMs(4_000, 15_000, 1_000, 2_000)
-                    .build(),
+                if (slowLive) {
+                    // Slow-server cushion (see isSlowLiveChannel): deep
+                    // buffer so multi-second segment stalls don't freeze.
+                    DefaultLoadControl.Builder()
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .setBufferDurationsMs(8_000, 90_000, 2_000, 6_000)
+                        .build()
+                } else {
+                    // Fast first frame for live: small startup buffer.
+                    DefaultLoadControl.Builder()
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .setBufferDurationsMs(4_000, 15_000, 1_000, 2_000)
+                        .build()
+                },
             )
             .setTrackSelector(
                 DefaultTrackSelector(appContext).apply {
@@ -284,7 +325,7 @@ class LivePlayerHolder(
                     runCatching { setVideoEffects(enhanceEffects(isTvDevice)) }
                 }
                 volume = if (currentMuted) 0f else 1f
-                setMediaItem(MediaItem.fromUri(url))
+                setMediaItem(mediaItemFor(url))
                 prepare()
                 playWhenReady = true
             }
