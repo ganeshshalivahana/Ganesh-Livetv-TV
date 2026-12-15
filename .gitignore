@@ -10,3 +10,6 @@ captures/
 .cxx/
 *.apk
 *.aab
+# Release signing material: never commit (back up separately!)
+keystore.properties
+*.keystore
