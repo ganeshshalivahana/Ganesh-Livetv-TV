@@ -740,13 +740,17 @@ private fun PreviewPane(
                         Text("2×2 Multi-view", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        if (isTv) "OK opens fullscreen · type a channel number to jump" else "Tap the preview to watch fullscreen",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                    )
+                    // Hint only where there is room for it (hidden on narrow phones).
+                    if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 400) {
+                        Text(
+                            if (isTv) "OK opens fullscreen · type a channel number to jump" else "Tap the preview to watch fullscreen",
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
