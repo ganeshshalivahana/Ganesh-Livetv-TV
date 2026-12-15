@@ -164,6 +164,22 @@ class LivePlayerHolder(
         if (p.isPlaying) p.pause() else p.play()
     }
 
+    private var wasPlayingBeforeBackground = false
+
+    /** Pause on app-background (unless background audio is enabled). */
+    fun pauseForBackground() {
+        wasPlayingBeforeBackground = player?.isPlaying == true
+        runCatching { player?.pause() }
+    }
+
+    /** Resume if we auto-paused for backgrounding (never overrides a manual pause). */
+    fun resumeFromBackground() {
+        if (wasPlayingBeforeBackground) {
+            runCatching { player?.play() }
+        }
+        wasPlayingBeforeBackground = false
+    }
+
     // ---- quality cap ---------------------------------------------------------
     private fun capSize(label: String): Pair<Int, Int> = when (label) {
         "1080p" -> 1920 to 1080
@@ -315,6 +331,7 @@ class LivePlayerHolder(
     }
 
     fun stop() {
+        wasPlayingBeforeBackground = false
         player?.release()
         player = null
         channel = null

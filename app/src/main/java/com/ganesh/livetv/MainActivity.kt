@@ -157,9 +157,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Keep the channel's audio going in the background (foreground service).
-        if (PlaybackBridge.store?.bgAudioEnabled() == true && PlaybackBridge.holder?.isPlaying == true) {
+        val holder = PlaybackBridge.holder ?: return
+        if (isInPictureInPictureMode) return // PiP video keeps playing by design
+        if (PlaybackBridge.store?.bgAudioEnabled() == true && holder.isPlaying) {
+            // Background audio explicitly enabled in Settings: keep sound via service.
             PlaybackService.start(this)
+        } else {
+            // Default: silence playback when leaving the app; resumed on return.
+            holder.pauseForBackground()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (PlaybackBridge.store?.bgAudioEnabled() != true) {
+            PlaybackBridge.holder?.resumeFromBackground()
         }
     }
 

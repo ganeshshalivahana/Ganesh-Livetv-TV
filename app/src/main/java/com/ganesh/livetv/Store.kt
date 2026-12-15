@@ -145,7 +145,9 @@ class Store(context: Context) {
         prefs.edit().putString(KEY_PERF, mode).apply()
     }
 
-    fun bgAudioEnabled(): Boolean = prefs.getBoolean(KEY_BG_AUDIO, true)
+    // Default OFF: leaving the app must silence playback unless the user
+    // explicitly enables background audio in Settings.
+    fun bgAudioEnabled(): Boolean = prefs.getBoolean(KEY_BG_AUDIO, false)
 
     fun setBgAudioEnabled(value: Boolean) {
         prefs.edit().putBoolean(KEY_BG_AUDIO, value).apply()
