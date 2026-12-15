@@ -27,21 +27,24 @@ val TextPrimary = Color(0xFFF2F5F9)
 val TextMuted = Color(0xFF93A2B5)
 val OutlineSoft = Color(0xFF283446)
 
-private val DarkScheme = darkColorScheme(
-    primary = Accent,
-    onPrimary = Color(0xFF1A1405),
-    secondary = AccentRed,
-    background = Bg,
-    onBackground = TextPrimary,
-    surface = SurfaceCard,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceHover,
-    onSurfaceVariant = TextMuted,
-    outline = OutlineSoft,
-    error = AccentRed,
-)
-
 @Composable
 fun GaneshLiveTvTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = DarkScheme, content = content)
+    // Built inside composition (reads the Accent snapshot state) so switching
+    // the accent theme recolors Material components too — previously the
+    // scheme was built once with the initial gold and never updated, leaving
+    // default buttons/text fields gold while the custom UI changed color.
+    val scheme = darkColorScheme(
+        primary = Accent,
+        onPrimary = Color(0xFF1A1405),
+        secondary = AccentRed,
+        background = Bg,
+        onBackground = TextPrimary,
+        surface = SurfaceCard,
+        onSurface = TextPrimary,
+        surfaceVariant = SurfaceHover,
+        onSurfaceVariant = TextMuted,
+        outline = OutlineSoft,
+        error = AccentRed,
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
 }

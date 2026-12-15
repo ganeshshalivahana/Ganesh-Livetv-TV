@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 /**
@@ -111,9 +112,18 @@ class PlaybackService : Service() {
                 } else {
                     context.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Background-start restrictions on newer Android: audio may
-                // still continue while the process lives; degrade gracefully.
+                // still continue while the process lives; degrade gracefully,
+                // but leave a log line instead of failing completely silently.
+                Log.w("GaneshLiveTV", "Background-audio service start failed: ${e.message}")
+            }
+        }
+
+        /** Stop the service+notification without touching playback (foreground again). */
+        fun stopService(context: android.content.Context) {
+            runCatching {
+                context.stopService(Intent(context, PlaybackService::class.java))
             }
         }
     }

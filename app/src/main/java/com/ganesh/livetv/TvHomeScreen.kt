@@ -28,6 +28,11 @@ fun TvHomeScreen(
     onOpenSettings: () -> Unit = {},
     onOpenMultiView: () -> Unit = {},
     onToggleFavorite: (Channel) -> Unit = {},
+    previewId: String? = null,
+    onPreviewIdChange: (String?) -> Unit = {},
+    listState: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.rememberLazyListState(),
+    previewSuspended: Boolean = false,
 ) {
     SplitBrowseHome(
         listChannels = channels,
@@ -46,5 +51,9 @@ fun TvHomeScreen(
         onOpenTheme = onOpenTheme,
         onOpenSettings = onOpenSettings,
         onOpenMultiView = onOpenMultiView,
+        previewId = previewId,
+        onPreviewIdChange = onPreviewIdChange,
+        listState = listState,
+        previewSuspended = previewSuspended,
     )
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -131,6 +132,7 @@ fun SettingsScreen(
     onClearEpgCache: () -> Unit,
     onClearReminders: () -> Unit,
     onClearHistory: () -> Unit,
+    onClearHealthMarks: () -> Unit = {},
     onDeleteRecording: (File) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -199,6 +201,7 @@ fun SettingsScreen(
             Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = if (isTv) 28.dp else 16.dp),
         ) {
             Spacer(Modifier.height(14.dp))
@@ -213,7 +216,7 @@ fun SettingsScreen(
                         }
                     },
                     modifier = Modifier.focusRequester(backFocusRequester),
-                    size = if (isTv) 50.dp else 44.dp,
+                    size = if (isTv) 50.dp else 48.dp,
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary, modifier = Modifier.size(24.dp))
                 }
@@ -536,8 +539,8 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Filled.DeleteSweep,
                             title = "Channel health marks",
-                            subtitle = "Dead channels are removed from the built-in playlist; green/red dots show recent playback results",
-                            onClick = null,
+                            subtitle = "Green/red dots show recent playback results — tap to clear all marks",
+                            onClick = onClearHealthMarks,
                         )
                     }
                 }
@@ -981,17 +984,17 @@ private fun ChannelManagerList(
                         )
                     }
                     if (isFav) {
-                        IconButton(onClick = { onMoveFavorite(channel, -1) }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = { onMoveFavorite(channel, -1) }, modifier = Modifier.size(44.dp)) {
                             Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move favourite up", tint = TextPrimary, modifier = Modifier.size(22.dp))
                         }
-                        IconButton(onClick = { onMoveFavorite(channel, 1) }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = { onMoveFavorite(channel, 1) }, modifier = Modifier.size(44.dp)) {
                             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move favourite down", tint = TextPrimary, modifier = Modifier.size(22.dp))
                         }
                     }
                     IconButton(
                         onClick = { onToggleHidden(channel) },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .then(if (index == 0) Modifier.focusRequester(firstEyeRequester).onPlaced { requestFirst() } else Modifier),
                     ) {
                         Icon(

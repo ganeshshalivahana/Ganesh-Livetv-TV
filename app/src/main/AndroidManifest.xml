@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Re-register programme reminder alarms after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Some playlist streams are http:// only; cleartext is allowed for the
          stream hosts the user plays (see network_security_config). -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -82,6 +84,16 @@
         <receiver
             android:name=".ReminderReceiver"
             android:exported="false" />
+
+        <!-- Re-schedules reminder alarms after reboot (alarms don't survive it). -->
+        <receiver
+            android:name=".BootReminderReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Background-audio foreground service (keeps playback alive after Home) -->
         <service

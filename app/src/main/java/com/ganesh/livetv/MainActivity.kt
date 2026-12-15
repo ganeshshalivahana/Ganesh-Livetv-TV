@@ -1,9 +1,12 @@
 package com.ganesh.livetv
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,10 +34,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -64,9 +70,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,7 +122,10 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalDensity provides Density(
                         density.density,
-                        if (isTv) 1.18f else density.fontScale,
+                        // TV: scale relative to the user's own font setting
+                        // (previously replaced outright with a fixed 1.18,
+                        // discarding accessibility font-size preferences).
+                        if (isTv) (density.fontScale * 1.18f).coerceIn(1.0f, 1.6f) else density.fontScale,
                     ),
                 ) {
                     GaneshLiveTvApp(
@@ -172,6 +184,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (PlaybackBridge.store?.bgAudioEnabled() != true) {
             PlaybackBridge.holder?.resumeFromBackground()
+        } else {
+            // Foreground again: the background-audio service + its stale
+            // notification are no longer needed (onPause restarts it if
+            // bg audio is still enabled when leaving again).
+            PlaybackService.stopService(this)
         }
     }
 
@@ -218,6 +235,9 @@ private fun GaneshLiveTvApp(
     val scope = rememberCoroutineScope()
 
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    // Text of a playlist loaded via URI this session (incl. non-persisted
+    // external VIEW-intent loads, for Settings > Save current playlist).
+    var sessionPlaylistText by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var isCustom by remember { mutableStateOf(false) }
@@ -235,7 +255,7 @@ private fun GaneshLiveTvApp(
     var showPinDialog by remember { mutableStateOf(false) }
     var pinMode by remember { mutableStateOf("enter") }
     var pinText by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
+    var pinMsg by remember { mutableStateOf("") }
     var enhanceEnabled by remember { mutableStateOf(store.enhanceEnabled()) }
     var perfModeState by remember { mutableStateOf(store.perfMode()) }
     var bgAudioState by remember { mutableStateOf(store.bgAudioEnabled()) }
@@ -244,6 +264,23 @@ private fun GaneshLiveTvApp(
     var healthyIds by remember { mutableStateOf(store.healthyIds()) }
     var brokenIds by remember { mutableStateOf(store.brokenIds()) }
     var miniChannel by remember { mutableStateOf<Channel?>(null) }
+    // Sleep timer deadline, hoisted above the player screen so it survives
+    // Back-to-mini-player (previously disposable player-local state that
+    // silently cancelled on exit).
+    var sleepMinutesSetting by remember { mutableIntStateOf(0) }
+    var sleepDeadlineMs by remember { mutableLongStateOf(0L) }
+
+    fun applySleepMinutes(mins: Int) {
+        sleepMinutesSetting = mins
+        sleepDeadlineMs = if (mins == 0) 0L else System.currentTimeMillis() + mins * 60_000L
+    }
+
+    // Home browse state hoisted above the navigation branches: home is
+    // disposed while Player/Guide/Settings/MultiView show, so preview
+    // selection + list scroll must survive here (rememberSaveable also
+    // survives rotation/process recreation for the preview id).
+    var homePreviewId by rememberSaveable { mutableStateOf<String?>(null) }
+    val homeListState = rememberLazyListState()
 
     // Channels actually shown everywhere: hidden ones removed, Kids profile
     // filtered to kids channels. Digit numbers follow this list.
@@ -293,6 +330,23 @@ private fun GaneshLiveTvApp(
     var showThemeDialog by remember { mutableStateOf(false) }
     var accentName by remember { mutableStateOf(store.accentName()) }
     var remindersTick by remember { mutableStateOf(0) }
+    var recordingsTick by remember { mutableIntStateOf(0) }
+
+    // Sleep deadline lives here (not in the player) so it survives Back to
+    // the mini-player; firing stops playback and clears mini/player state.
+    LaunchedEffect(sleepDeadlineMs) {
+        val deadline = sleepDeadlineMs
+        if (deadline > 0L) {
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+            delay(remaining)
+            sleepDeadlineMs = 0L
+            sleepMinutesSetting = 0
+            holder.stop()
+            miniChannel = null
+            playing = null
+            Toast.makeText(context, "Sleep timer finished — playback stopped", Toast.LENGTH_LONG).show()
+        }
+    }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -305,7 +359,21 @@ private fun GaneshLiveTvApp(
         }
         withContext(Dispatchers.IO) {
             if (persist) {
-                File(context.filesDir, CUSTOM_PLAYLIST).writeText(text)
+                val dest = File(context.filesDir, CUSTOM_PLAYLIST)
+                // Keep the previous playlist recoverable before overwriting,
+                // and write via temp-file + rename so a kill mid-write can't
+                // leave a truncated playlist as the only copy.
+                if (dest.isFile) {
+                    runCatching {
+                        dest.copyTo(File(context.filesDir, "$CUSTOM_PLAYLIST.bak"), overwrite = true)
+                    }
+                }
+                val tmp = File(context.filesDir, "$CUSTOM_PLAYLIST.tmp")
+                tmp.writeText(text)
+                if (!tmp.renameTo(dest)) {
+                    dest.writeText(text)
+                    tmp.delete()
+                }
             }
         }
         channels = parsed
@@ -331,6 +399,7 @@ private fun GaneshLiveTvApp(
                 M3uParser.parse(text)
             }
             channels = parsed
+            sessionPlaylistText = null
             isCustom = custom.isFile
             loadError = if (parsed.isEmpty()) "The playlist contains no channels." else null
         } catch (e: Exception) {
@@ -340,7 +409,14 @@ private fun GaneshLiveTvApp(
         }
     }
 
-    fun registerLoadedPlaylist(kind: String, name: String, sourceRef: String, text: String, count: Int) {
+    fun registerLoadedPlaylist(
+        kind: String,
+        name: String,
+        sourceRef: String,
+        text: String,
+        count: Int,
+        announce: Boolean = false,
+    ) {
         scope.launch {
             val entryId = System.currentTimeMillis().toString()
             val ref = if (kind == "URL") {
@@ -357,10 +433,18 @@ private fun GaneshLiveTvApp(
             savedPlaylistsState = store.addSavedPlaylist(sp)
             store.setActiveLibraryId(entryId)
             activeLibraryIdState = entryId
+            // Announce only after the write+registration actually completed
+            // (callers fire-and-forget this async registration).
+            if (announce) toast("Saved “$name”")
         }
     }
 
-    suspend fun loadFromUri(uri: Uri, libraryKind: String? = null, libraryName: String? = null): String? {
+    suspend fun loadFromUri(
+        uri: Uri,
+        libraryKind: String? = null,
+        libraryName: String? = null,
+        external: Boolean = false,
+    ): String? {
         loading = true
         return try {
             val text = withContext(Dispatchers.IO) {
@@ -404,11 +488,17 @@ private fun GaneshLiveTvApp(
                     )
                     isCustom = false
                     loadError = null
+                    sessionPlaylistText = null
                     return null
                 }
                 throw IllegalArgumentException("No channels found in that playlist.")
             }
-            adoptPlaylist(text, "Playlist", persist = true)
+            // External VIEW/BROWSABLE intents (any app/browser can fire them
+            // at this exported activity) load for this session only: they
+            // must not silently overwrite + persistently replace the user's
+            // saved playlist. In-app picks (file/URL/library) still persist.
+            adoptPlaylist(text, "Playlist", persist = !external)
+            sessionPlaylistText = text
             if (libraryKind != null) {
                 registerLoadedPlaylist(libraryKind, libraryName ?: "Playlist", uri.toString(), text, parsed.size)
             } else {
@@ -442,7 +532,8 @@ private fun GaneshLiveTvApp(
 
     LaunchedEffect(externalPlaylistUri) {
         val uri = externalPlaylistUri ?: return@LaunchedEffect
-        loadFromUri(uri)
+        // External intents: session-only load (see loadFromUri external=true).
+        loadFromUri(uri, external = true)
         onExternalPlaylistConsumed()
     }
 
@@ -468,13 +559,16 @@ private fun GaneshLiveTvApp(
     }
 
     // Voice/TV search: spoken or searched channel name opens that channel.
-    LaunchedEffect(channels, pendingSearchQuery) {
+    LaunchedEffect(channels, pendingSearchQuery, showWelcome) {
         val q = pendingSearchQuery ?: return@LaunchedEffect
-        if (channels.isEmpty()) return@LaunchedEffect
+        if (channels.isEmpty() || showWelcome) return@LaunchedEffect
+        // Mark resume handled BEFORE matching: a failed search must not then
+        // auto-play the last-watched channel via the resume effect below.
+        resumedDone = true
         onConsumeSearch()
-        val match = findChannelByQuery(q, visibleChannels) ?: findChannelByQuery(q, channels)
+        // Kids profile: never fall through to the unfiltered playlist.
+        val match = findChannelByQuery(q, visibleChannels)
         if (match != null) {
-            resumedDone = true
             play(match, visibleChannels)
         } else {
             toast("No channel found for \u201c$q\u201d")
@@ -493,9 +587,17 @@ private fun GaneshLiveTvApp(
     }
 
     // Keyword alerts: schedule a reminder for matching future programmes.
-    LaunchedEffect(epg, channels) {
+    // Keyed on alertKeywordsState too, so adding a keyword in Settings takes
+    // effect immediately instead of only on next app launch.
+    LaunchedEffect(epg, channels, alertKeywordsState) {
         val kws = store.alertKeywords()
         if (kws.isEmpty() || epg.isEmpty() || channels.isEmpty()) return@LaunchedEffect
+        // Without the notification permission the alerts could never be shown;
+        // skip now (and don't mark them alerted) so they schedule once granted.
+        val notifGranted = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!notifGranted) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val already = store.alertedKeys()
         val fresh = mutableListOf<String>()
@@ -505,8 +607,9 @@ private fun GaneshLiveTvApp(
                 val hit = kws.firstOrNull { prog.title.contains(it, ignoreCase = true) } ?: continue
                 val key = "${ch.id}|${prog.startMs}|$hit"
                 if (key in already || key in fresh) continue
-                fresh += key
-                ReminderScheduler.schedule(context, ch.id, ch.name, prog.title, prog.startMs)
+                if (ReminderScheduler.schedule(context, ch.id, ch.name, prog.title, prog.startMs)) {
+                    fresh += key
+                }
             }
         }
         if (fresh.isNotEmpty()) store.markAlerted(fresh)
@@ -567,6 +670,11 @@ private fun GaneshLiveTvApp(
     fun applyProfile(target: String) {
         store.setProfile(target)
         profile = target
+        // The visible channel set changes with the profile: reset browse
+        // filters so a group/search from the other profile can't trap the
+        // user on an empty list (same guard adoptPlaylist applies).
+        selectedGroup = GROUP_ALL
+        query = ""
     }
 
     fun switchProfile(target: String) {
@@ -574,7 +682,7 @@ private fun GaneshLiveTvApp(
         if (target == "main" && profile == "kids" && store.hasPin()) {
             pinMode = "enter"
             pinText = ""
-            pinError = false
+            pinMsg = ""
             showPinDialog = true
             return
         }
@@ -584,22 +692,29 @@ private fun GaneshLiveTvApp(
     fun activateSavedPlaylist(sp: SavedPlaylist) {
         scope.launch {
             if (sp.kind == "URL") {
-                loadFromUri(Uri.parse(sp.ref))
-                store.setActiveLibraryId(sp.id)
-                activeLibraryIdState = sp.id
-            } else {
-                val ok = withContext(Dispatchers.IO) {
-                    val f = File(File(context.filesDir, "playlists"), sp.ref)
-                    if (f.isFile) {
-                        adoptPlaylist(f.readText(), sp.name, persist = true)
-                        true
-                    } else false
-                }
-                if (ok) {
+                // Only mark active when the download actually succeeded
+                // (loadFromUri returns the text, null on failure).
+                val text = loadFromUri(Uri.parse(sp.ref))
+                if (text != null) {
                     store.setActiveLibraryId(sp.id)
                     activeLibraryIdState = sp.id
+                }
+            } else {
+                val f = File(File(context.filesDir, "playlists"), sp.ref)
+                val exists = f.isFile
+                val text = if (exists) {
+                    withContext(Dispatchers.IO) { runCatching { f.readText() }.getOrNull() }
+                } else null
+                if (text != null) {
+                    try {
+                        adoptPlaylist(text, sp.name, persist = true)
+                        store.setActiveLibraryId(sp.id)
+                        activeLibraryIdState = sp.id
+                    } catch (e: Exception) {
+                        toast(e.message ?: "Couldn't open that playlist")
+                    }
                 } else {
-                    toast("Saved playlist file missing")
+                    toast(if (exists) "Couldn't open that playlist" else "Saved playlist file missing")
                 }
             }
         }
@@ -624,15 +739,16 @@ private fun GaneshLiveTvApp(
 
     fun saveCurrentPlaylistAs(name: String) {
         scope.launch {
-            val text = withContext(Dispatchers.IO) {
+            // Prefer the in-session loaded text (covers non-persisted external
+            // loads); fall back to the persisted custom file / built-in asset.
+            val text = sessionPlaylistText ?: withContext(Dispatchers.IO) {
                 if (isCustom) {
                     File(context.filesDir, CUSTOM_PLAYLIST).readText()
                 } else {
                     context.assets.open("playlists/telugu_playlist.m3u").bufferedReader().readText()
                 }
             }
-            registerLoadedPlaylist("FILE", name, "", text, channels.size)
-            toast("Saved “$name”")
+            registerLoadedPlaylist("FILE", name, "", text, channels.size, announce = true)
         }
     }
 
@@ -666,42 +782,72 @@ private fun GaneshLiveTvApp(
             if (root.optString("app") != "ganesh-livetv") return false
             fun arr(name: String): List<String> {
                 val a = root.optJSONArray(name) ?: return emptyList()
-                return (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+                // Cap before materializing: callers only keep the first 1000.
+                val n = minOf(a.length(), 2000)
+                return (0 until n).mapNotNull { i ->
+                    a.optString(i).takeIf { it.isNotBlank() }?.take(512)
+                }
             }
-            store.replaceFavorites("main", arr("favorites_main").take(1000))
-            store.replaceFavorites("kids", arr("favorites_kids").take(1000))
-            store.saveFavoriteOrder(arr("favorite_order").take(1000))
-            store.replaceHidden(arr("hidden").take(1000))
-            if (root.has("accent")) store.setAccentName(root.optString("accent"))
-            if (root.has("enhance")) store.setEnhanceEnabled(root.optBoolean("enhance"))
-            if (root.has("resume")) store.setResumeEnabled(root.optBoolean("resume"))
-            if (root.has("perf")) store.setPerfMode(root.optString("perf", "fast"))
-            if (root.has("bg_audio")) store.setBgAudioEnabled(root.optBoolean("bg_audio"))
-            if (root.has("last_channel")) store.setLastChannelId(root.optString("last_channel").takeIf { it.isNotBlank() })
-            val pls = root.optJSONArray("saved_url_playlists")
-            if (pls != null) {
-                val restored = (0 until minOf(pls.length(), 50)).mapNotNull { i ->
+            // Validate/compute everything BEFORE writing anything, so a bad
+            // document can't leave half-old/half-new state behind. Accent and
+            // perf mode are allowlisted (arbitrary strings previously went
+            // straight into prefs and were displayed verbatim in Settings).
+            val favMain = arr("favorites_main").take(1000)
+            val favKids = arr("favorites_kids").take(1000)
+            val favOrder = arr("favorite_order").take(1000)
+            val hidden = arr("hidden").take(1000)
+            val accent = root.optString("accent").takeIf { a -> AccentPacks.any { it.first == a } }
+            val perf = root.optString("perf").takeIf { it == "fast" || it == "stable" }
+            val lastChannel = root.optString("last_channel").takeIf { it.isNotBlank() }?.take(512)
+            val targetProfile = root.optString("profile").takeIf { it == "main" || it == "kids" }
+            val restoredPlaylists: List<SavedPlaylist>? = root.optJSONArray("saved_url_playlists")?.let { pls ->
+                (0 until minOf(pls.length(), 50)).mapNotNull { i ->
                     val o = pls.optJSONObject(i) ?: return@mapNotNull null
-                    val ref = o.optString("ref")
+                    val ref = o.optString("ref").take(2048)
                     SavedPlaylist(
                         id = System.currentTimeMillis().toString() + "_" + i,
-                        name = o.optString("name", "Playlist"),
+                        name = o.optString("name", "Playlist").take(128).ifBlank { "Playlist" },
                         kind = "URL",
                         ref = ref,
                         count = o.optInt("count", 0).coerceIn(0, 100_000),
                     ).takeIf { it.ref.startsWith("http://") || it.ref.startsWith("https://") }
                 }
-                val existingFiles = store.savedPlaylists().filter { it.kind == "FILE" }
-                store.savePlaylists(existingFiles + restored)
             }
-            // Refresh in-memory state.
+
+            store.replaceFavorites("main", favMain)
+            store.replaceFavorites("kids", favKids)
+            store.saveFavoriteOrder(favOrder)
+            store.replaceHidden(hidden)
+            if (accent != null) store.setAccentName(accent)
+            if (root.has("enhance")) store.setEnhanceEnabled(root.optBoolean("enhance"))
+            if (root.has("resume")) store.setResumeEnabled(root.optBoolean("resume"))
+            if (perf != null) store.setPerfMode(perf)
+            if (root.has("bg_audio")) store.setBgAudioEnabled(root.optBoolean("bg_audio"))
+            if (root.has("last_channel")) store.setLastChannelId(lastChannel)
+            if (restoredPlaylists != null) {
+                val existingFiles = store.savedPlaylists().filter { it.kind == "FILE" }
+                store.savePlaylists(existingFiles + restoredPlaylists)
+            }
+            store.commitPending()
+            // Profile restore, but never bypass the Kids PIN gate via backup.
+            if (targetProfile != null && targetProfile != profile &&
+                !(targetProfile == "main" && profile == "kids" && store.hasPin())
+            ) {
+                applyProfile(targetProfile)
+            }
+            // Refresh ALL in-memory mirrors (Settings switches read these).
             favorites = store.favoritesFor(profile)
             hiddenIds = store.hiddenIds()
             favoriteOrder = store.favoriteOrder()
             savedPlaylistsState = store.savedPlaylists()
             enhanceEnabled = store.enhanceEnabled()
+            holder.setEnhance(enhanceEnabled)
             accentName = store.accentName()
             Accent = AccentPacks.firstOrNull { it.first == accentName }?.second ?: Accent
+            perfModeState = store.perfMode()
+            holder.applyPerfMode()
+            bgAudioState = store.bgAudioEnabled()
+            resumeState = store.resumeEnabled()
             true
         } catch (_: Exception) {
             false
@@ -714,10 +860,16 @@ private fun GaneshLiveTvApp(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(buildBackupJson().toByteArray()) }
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(buildBackupJson().toByteArray(Charsets.UTF_8))
+                        } != null
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
-                toast("Backup exported")
+                toast(if (ok) "Backup exported" else "Export failed — nothing was written")
             }
         }
     }
@@ -727,7 +879,11 @@ private fun GaneshLiveTvApp(
         if (uri != null) {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+                    // Cap the import size: a wrong/huge picked file must not be
+                    // buffered whole into memory (OOM crash). Over-cap = invalid.
+                    val text = context.contentResolver.openInputStream(uri)?.use {
+                        readTextCapped(it, MAX_PLAYLIST_BYTES)
+                    }
                     text?.let { applyBackupJson(it) } ?: false
                 }
                 toast(if (ok) "Backup imported" else "Invalid backup file")
@@ -735,16 +891,51 @@ private fun GaneshLiveTvApp(
         }
     }
 
+    // Player EPG-panel reminders run through here (the Guide has its own
+    // permission flow): on Android 13+ the notification permission must be
+    // granted first, otherwise the bell would show ON but never alert.
+    var pendingReminderAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val reminderPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val pending = pendingReminderAction
+        pendingReminderAction = null
+        if (granted) {
+            pending?.invoke()
+        } else if (pending != null) {
+            toast("Notifications are off — reminder not set")
+        }
+    }
+
+    fun notificationsGranted(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
     fun toggleProgrammeReminder(channel: Channel, programme: Programme) {
         val key = store.reminderKey(channel.id, programme.startMs, programme.title)
         if (key in store.reminders()) {
             store.setReminder(key, false)
             ReminderScheduler.cancel(context, channel.id, channel.name, programme.title, programme.startMs)
+            remindersTick++
+        } else if (!notificationsGranted()) {
+            pendingReminderAction = {
+                if (ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)) {
+                    store.setReminder(key, true)
+                    remindersTick++
+                } else {
+                    toast("That programme has already started")
+                }
+            }
+            reminderPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            store.setReminder(key, true)
-            ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)
+            if (ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)) {
+                store.setReminder(key, true)
+                remindersTick++
+            } else {
+                toast("That programme has already started")
+            }
         }
-        remindersTick++
     }
 
     fun clearAllReminders() {
@@ -762,10 +953,13 @@ private fun GaneshLiveTvApp(
         remindersTick++
     }
 
-    // Deep links from shortcuts / widgets / reminders.
-    LaunchedEffect(channels, pendingOpenChannel) {
+    // Deep links from shortcuts / widgets / reminders. Resolved against the
+    // profile-filtered list only: an external intent must not bypass the
+    // Kids profile by naming an adult channel id.
+    LaunchedEffect(channels, pendingOpenChannel, showWelcome, profile) {
         val id = pendingOpenChannel ?: return@LaunchedEffect
-        channels.firstOrNull { it.id == id }?.let { play(it, visibleChannels) }
+        if (showWelcome || channels.isEmpty()) return@LaunchedEffect
+        visibleChannels.firstOrNull { it.id == id }?.let { play(it, visibleChannels) }
         onConsumePendingChannel()
     }
     LaunchedEffect(pendingOpenGroup) {
@@ -777,14 +971,22 @@ private fun GaneshLiveTvApp(
     val groups = remember(channels) { channels.map { it.group }.distinct() }
     val groupCounts = remember(channels) { channels.groupingBy { it.group }.eachCount() }
 
-    val displayed = remember(visibleChannels, selectedGroup, query, favorites, recents, favoriteOrder) {
+    val visibleGroups = remember(visibleChannels) { visibleChannels.map { it.group }.distinct() }
+    val displayed = remember(visibleChannels, visibleGroups, selectedGroup, query, favorites, recents, favoriteOrder) {
         val byId = visibleChannels.associateBy { it.id }
-        val base = when (selectedGroup) {
+        // A selected group that doesn't exist in the visible profile (deep
+        // link shortcut, or profile switched to Kids) must not trap the user
+        // on an empty list with no on-screen way to clear it.
+        val effectiveGroup = if (
+            selectedGroup == GROUP_ALL || selectedGroup == GROUP_FAVORITES ||
+            selectedGroup == GROUP_RECENT || selectedGroup in visibleGroups
+        ) selectedGroup else GROUP_ALL
+        val base = when (effectiveGroup) {
             GROUP_ALL -> visibleChannels
             GROUP_FAVORITES -> visibleChannels.filter { it.id in favorites }
                 .sortedBy { favoriteOrder.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
             GROUP_RECENT -> recents.mapNotNull { byId[it] }
-            else -> visibleChannels.filter { it.group == selectedGroup }
+            else -> visibleChannels.filter { it.group == effectiveGroup }
         }
         val q = query.trim()
         if (q.isEmpty()) base else base.filter {
@@ -838,6 +1040,7 @@ private fun GaneshLiveTvApp(
 
     if (showUrlDialog) {
         var urlText by remember { mutableStateOf("") }
+        var urlError by remember { mutableStateOf("") }
         val urlFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
         LaunchedEffect(showUrlDialog) {
             if (showUrlDialog && isTv) {
@@ -857,24 +1060,33 @@ private fun GaneshLiveTvApp(
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = urlText,
-                        onValueChange = { urlText = it },
+                        onValueChange = { urlText = it; urlError = "" },
                         placeholder = { Text("https://example.com/playlist.m3u") },
                         singleLine = false,
                         modifier = Modifier.fillMaxWidth().focusRequester(urlFocusRequester),
                     )
+                    if (urlError.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(urlError, color = AccentRed, fontSize = 13.sp)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
+                        // Validate BEFORE dismissing: invalid input keeps the
+                        // dialog (and the typed text) open with an inline error.
                         val raw = urlText.trim()
-                        showUrlDialog = false
-                        if (raw.isBlank()) return@TextButton
-                        val uri = Uri.parse(raw)
-                        if (uri.scheme != "http" && uri.scheme != "https") {
-                            toast("Enter an http(s) URL.")
+                        if (raw.isBlank()) {
+                            urlError = "Enter an http(s) URL."
                             return@TextButton
                         }
+                        val uri = Uri.parse(raw)
+                        if (uri.scheme != "http" && uri.scheme != "https") {
+                            urlError = "Enter an http(s) URL — it must start with http:// or https://"
+                            return@TextButton
+                        }
+                        showUrlDialog = false
                         scope.launch { loadFromUri(uri, "URL", raw.take(48)) }
                     },
                 ) { Text("Load") }
@@ -897,31 +1109,52 @@ private fun GaneshLiveTvApp(
     }
 
     if (showPinDialog) {
+        val pinFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(showPinDialog) {
+            if (showPinDialog && isTv) {
+                delay(200)
+                try {
+                    pinFocusRequester.requestFocus()
+                } catch (_: Exception) {
+                }
+            }
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showPinDialog = false },
-            title = { Text(if (pinMode == "set") "Set profile PIN" else "Enter PIN") },
+            title = {
+                Text(
+                    when (pinMode) {
+                        "set" -> "Set profile PIN"
+                        "verify" -> "Enter current PIN"
+                        else -> "Enter PIN"
+                    },
+                )
+            },
             text = {
                 Column {
                     Text(
-                        if (pinMode == "set") "Choose a 4+ digit PIN to leave the Kids profile."
-                        else "Enter your PIN to switch back to the Main profile.",
+                        when (pinMode) {
+                            "set" -> "Choose a 4+ digit PIN to leave the Kids profile."
+                            "verify" -> "Enter your current PIN to set a new one."
+                            else -> "Enter your PIN to switch back to the Main profile."
+                        },
                         color = TextMuted,
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = pinText,
-                        onValueChange = { pinText = it.filter { c -> c.isDigit() }.take(8) },
+                        onValueChange = { pinText = it.filter { c -> c.isDigit() }.take(8); pinMsg = "" },
                         placeholder = { Text("PIN") },
                         singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(pinFocusRequester),
                     )
-                    if (pinError) {
+                    if (pinMsg.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Text("Wrong PIN - try again", color = AccentRed, fontSize = 13.sp)
+                        Text(pinMsg, color = AccentRed, fontSize = 13.sp)
                     }
                 }
             },
@@ -930,18 +1163,34 @@ private fun GaneshLiveTvApp(
                     if (pinMode == "set") {
                         if (pinText.length >= 4) {
                             store.setPin(pinText)
+                            pinText = ""
+                            pinMsg = ""
                             showPinDialog = false
                             toast("Profile PIN set")
                         } else {
-                            pinError = true
+                            pinMsg = "PIN must be at least 4 digits"
+                            pinText = ""
                         }
-                    } else {
-                        if (store.checkPin(pinText)) {
+                    } else if (store.pinLockRemainingMs() > 0L) {
+                        val secs = (store.pinLockRemainingMs() / 1000) + 1
+                        pinMsg = "Too many wrong tries — wait ${secs}s"
+                        pinText = ""
+                    } else if (store.checkPin(pinText)) {
+                        pinText = ""
+                        pinMsg = ""
+                        if (pinMode == "verify") {
+                            pinMode = "set"
+                        } else {
                             showPinDialog = false
                             applyProfile("main")
-                        } else {
-                            pinError = true
                         }
+                    } else {
+                        pinMsg = if (store.pinLockRemainingMs() > 0L) {
+                            "Too many wrong tries — wait 30s"
+                        } else {
+                            "Wrong PIN — try again"
+                        }
+                        pinText = ""
                     }
                 }) { Text("OK") }
             },
@@ -965,6 +1214,8 @@ private fun GaneshLiveTvApp(
                 enhanceEnabled = v
                 store.setEnhanceEnabled(v)
             },
+            sleepMinutes = sleepMinutesSetting,
+            onSleepChange = ::applySleepMinutes,
             onChannelChange = { play(it, playQueue) },
             epgProgrammes = epg[resolved.id].orEmpty(),
             reminderKeys = reminderKeysNow,
@@ -992,7 +1243,7 @@ private fun GaneshLiveTvApp(
             epg = epg,
             store = store,
             recents = recents,
-            onBack = { showGuide = false },
+            onBack = { showGuide = false; holder.setMuted(false) },
             onPlay = { ch ->
                 showGuide = false
                 play(ch, visibleChannels)
@@ -1002,12 +1253,15 @@ private fun GaneshLiveTvApp(
     }
 
     if (showSettings) {
-        val recordingsNow = remember(showSettings, Recorder.isRecording) { Recorder.listRecordings(context) }
+        val recordingsNow = remember(showSettings, Recorder.isRecording, recordingsTick) { Recorder.listRecordings(context) }
         val historyResolved = remember(channels, historyTick) {
             store.history().mapNotNull { (ts, id) -> channels.firstOrNull { it.id == id }?.let { ts to it } }
         }
         SettingsScreen(
-            channels = channels,
+            // Kids: Settings' channel lists (current-file browser, history)
+            // must only contain kid-safe channels — passing the full playlist
+            // let Kids play news/sports straight from Settings.
+            channels = if (profile == "kids") visibleChannels else channels,
             isCustom = isCustom,
             accentName = accentName,
             favoritesCount = favorites.size,
@@ -1056,12 +1310,16 @@ private fun GaneshLiveTvApp(
             onMoveFavorite = { ch, dir -> moveFavorite(ch, dir) },
             onSwitchProfile = { target -> switchProfile(target) },
             onSetProfilePin = {
-                pinMode = "set"
+                // Replacing an existing PIN requires proving the current one
+                // first (Kids users can reach Settings; without this the PIN
+                // was silently resettable with no old-PIN check).
+                pinMode = if (store.hasPin()) "verify" else "set"
                 pinText = ""
-                pinError = false
+                pinMsg = ""
                 showPinDialog = true
             },
             onOpenGuide = {
+                holder.setMuted(true)
                 showSettings = false
                 showGuide = true
             },
@@ -1081,9 +1339,16 @@ private fun GaneshLiveTvApp(
                 historyTick++
                 toast("Watch history cleared")
             },
+            onClearHealthMarks = {
+                store.clearHealthMarks()
+                healthyIds = store.healthyIds()
+                brokenIds = store.brokenIds()
+                toast("Channel health marks cleared")
+            },
             onDeleteRecording = { f ->
                 scope.launch {
                     withContext(Dispatchers.IO) { f.delete() }
+                    recordingsTick++
                     toast("Recording deleted")
                 }
             },
@@ -1100,7 +1365,7 @@ private fun GaneshLiveTvApp(
                 showSettings = false
                 play(ch, visibleChannels)
             },
-            onBack = { showSettings = false },
+            onBack = { showSettings = false; holder.setMuted(false) },
         )
         return
     }
@@ -1113,7 +1378,7 @@ private fun GaneshLiveTvApp(
                 showMultiView = false
                 play(ch, visibleChannels)
             },
-            onBack = { showMultiView = false },
+            onBack = { showMultiView = false; holder.setMuted(false) },
         )
         return
     }
@@ -1121,25 +1386,56 @@ private fun GaneshLiveTvApp(
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
 
     if (isTv) {
-        TvHomeScreen(
-            channels = visibleChannels,
-            groups = groups,
-            groupCounts = groupCounts,
-            selectedGroup = selectedGroup,
-            onGroupChange = { selectedGroup = it },
-            favorites = favorites,
-            healthyIds = healthyIds,
-            brokenIds = brokenIds,
-            recents = recents,
-            epg = epg,
-            holder = holder,
-            onPlay = { ch, queue -> play(ch, queue) },
-            onOpenGuide = { showGuide = true },
-            onOpenTheme = { showThemeDialog = true },
-            onOpenSettings = { showSettings = true },
-            onOpenMultiView = { showMultiView = true },
-            onToggleFavorite = { toggleFavorite(it) },
-        )
+        // Same loading/error treatment as phones (previously TV showed an
+        // empty home forever on load failure, recovery buried in Settings),
+        // and the group-filtered list so open_group shortcuts work on TV.
+        when {
+            loading -> {
+                GlassAmbientBackground(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Accent)
+                            Spacer(Modifier.height(12.dp))
+                            Text("Loading channels\u2026", color = TextMuted)
+                        }
+                    }
+                }
+            }
+            loadError != null -> {
+                GlassAmbientBackground(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(loadError!!, color = TextPrimary, fontSize = 16.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { scope.launch { loadBuiltIn() } }) { Text("Retry") }
+                        }
+                    }
+                }
+            }
+            else -> TvHomeScreen(
+                channels = displayed,
+                groups = groups,
+                groupCounts = groupCounts,
+                selectedGroup = selectedGroup,
+                onGroupChange = { selectedGroup = it },
+                favorites = favorites,
+                healthyIds = healthyIds,
+                brokenIds = brokenIds,
+                recents = recents,
+                epg = epg,
+                holder = holder,
+                onPlay = { ch, queue -> play(ch, queue) },
+                onOpenGuide = { holder.setMuted(true); showGuide = true },
+                onOpenTheme = { showThemeDialog = true },
+                onOpenSettings = { holder.setMuted(true); showSettings = true },
+                onOpenMultiView = { holder.setMuted(true); showMultiView = true },
+                onToggleFavorite = { toggleFavorite(it) },
+                previewId = homePreviewId,
+                onPreviewIdChange = { homePreviewId = it },
+                listState = homeListState,
+                previewSuspended = miniChannel != null && holder.channel?.id == miniChannel?.id,
+            )
+        }
 
     } else {
     Box(Modifier.fillMaxSize()) {
@@ -1176,16 +1472,20 @@ private fun GaneshLiveTvApp(
                     brokenIds = brokenIds,
                     holder = holder,
                     isTv = false,
-                    subtitle = if (channels.isEmpty()) "Live channels" else "${channels.size} channels \u00b7 ${groups.size} groups" + if (isCustom) " \u00b7 your playlist" else " \u00b7 built-in playlist",
+                    subtitle = if (visibleChannels.isEmpty()) "Live channels" else "${visibleChannels.size} channels \u00b7 ${visibleGroups.size} groups" + if (isCustom) " \u00b7 your playlist" else " \u00b7 built-in playlist",
                     searchEnabled = true,
                     query = query,
                     onQueryChange = { query = it },
                     onToggleFavorite = { toggleFavorite(it) },
                     onWatch = { ch, queue -> play(ch, queue) },
-                    onOpenGuide = { showGuide = true },
+                    onOpenGuide = { holder.setMuted(true); showGuide = true },
                     onOpenTheme = { showThemeDialog = true },
-                    onOpenSettings = { showSettings = true },
-                    onOpenMultiView = { showMultiView = true },
+                    onOpenSettings = { holder.setMuted(true); showSettings = true },
+                    onOpenMultiView = { holder.setMuted(true); showMultiView = true },
+                    previewId = homePreviewId,
+                    onPreviewIdChange = { homePreviewId = it },
+                    listState = homeListState,
+                    previewSuspended = miniChannel != null && holder.channel?.id == miniChannel?.id,
                 )
             }
         }
@@ -1196,10 +1496,12 @@ private fun GaneshLiveTvApp(
             val miniNow = Epg.nowAndNext(epg[mini.id].orEmpty(), System.currentTimeMillis()).first
             Row(
                 Modifier.align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp)
                     .liquidGlass(RoundedCornerShape(20.dp), elevated = true)
-                    .clickable { playing = mini }
+                    // Reopen through play() so queue/recents/last-channel refresh.
+                    .clickable { play(mini, playQueue) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1208,6 +1510,9 @@ private fun GaneshLiveTvApp(
                 Column(Modifier.weight(1f)) {
                     Text(mini.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(miniNow?.title ?: mini.group, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (sleepMinutesSetting > 0) {
+                        Text("Sleep ${sleepMinutesSetting}m", color = Accent, fontSize = 11.sp, maxLines = 1)
+                    }
                 }
                 IconButton(onClick = { holder.togglePlay() }) {
                     Icon(if (holder.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play or pause", tint = Accent)
@@ -1222,6 +1527,25 @@ private fun GaneshLiveTvApp(
         }
     }
     }
+}
+
+/**
+ * Reads [input] fully as UTF-8, but returns null as soon as more than
+ * [maxBytes] bytes arrive — never buffers unbounded untrusted input.
+ * Used for the backup import (user-picked file can be anything).
+ */
+internal fun readTextCapped(input: java.io.InputStream, maxBytes: Int): String? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
 }
 
 /** Downloads a playlist from an http(s) URL (5 MB cap). Runs on IO at call sites. */
@@ -1283,6 +1607,9 @@ internal fun findChannelByQuery(query: String, list: List<Channel>): Channel? {
 /** First-run welcome overlay (remote tips), shown once until dismissed. */
 @Composable
 private fun WelcomeOverlay(isTv: Boolean, onDone: () -> Unit) {
+    // Back completes welcome (and persists welcomed()) instead of exiting
+    // the app and re-showing this overlay on every cold start.
+    BackHandler { onDone() }
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var focusDone by remember { mutableStateOf(false) }
     LaunchedEffect(isTv) {
@@ -1304,6 +1631,9 @@ private fun WelcomeOverlay(isTv: Boolean, onDone: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxWidth(0.72f)
+                    // Scrollable so "Get started" stays reachable in short
+                    // landscape windows (previously clipped off-screen).
+                    .verticalScroll(rememberScrollState())
                     .liquidGlass(RoundedCornerShape(28.dp), elevated = true)
                     .padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

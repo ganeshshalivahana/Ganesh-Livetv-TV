@@ -3,11 +3,14 @@ package com.ganesh.livetv
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Search
@@ -89,6 +94,9 @@ fun GuideScreen(
         }
     }
     var query by remember { mutableStateOf("") }
+    // First Back clears the programme search (registered after the exit
+    // handler, so it wins while enabled); second Back exits the guide.
+    BackHandler(enabled = query.isNotEmpty()) { query = "" }
     var gridMode by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var remindersTick by remember { mutableIntStateOf(0) }
@@ -104,9 +112,16 @@ fun GuideScreen(
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        pendingAction?.invoke()
+    ) { granted ->
+        val pending = pendingAction
         pendingAction = null
+        // Only save the reminder when notifications will actually be shown;
+        // otherwise the bell would look ON while nothing can ever alert.
+        if (granted) {
+            pending?.invoke()
+        } else if (pending != null) {
+            Toast.makeText(context, "Notifications are off — reminder not set", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun toggleReminder(channel: Channel, programme: Programme) {
@@ -118,9 +133,12 @@ fun GuideScreen(
             return
         }
         val schedule: () -> Unit = {
-            store.setReminder(key, true)
-            ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)
-            remindersTick++
+            if (ReminderScheduler.schedule(context, channel.id, channel.name, programme.title, programme.startMs)) {
+                store.setReminder(key, true)
+                remindersTick++
+            } else {
+                Toast.makeText(context, "That programme has already started", Toast.LENGTH_SHORT).show()
+            }
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -165,7 +183,7 @@ fun GuideScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().background(Bg).statusBarsPadding(),
+        Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding(),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -185,7 +203,7 @@ fun GuideScreen(
                     fontSize = 12.sp,
                 )
             }
-            GlassCircleButton(onClick = { gridMode = !gridMode }, size = 44.dp) {
+            GlassCircleButton(onClick = { gridMode = !gridMode }, size = 48.dp) {
                 Icon(
                     if (gridMode) Icons.AutoMirrored.Filled.List else Icons.Filled.Apps,
                     contentDescription = if (gridMode) "List view" else "Grid view",
@@ -201,6 +219,13 @@ fun GuideScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             placeholder = { Text("Search programmes, e.g. movie name", color = TextMuted) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search programmes", tint = TextMuted) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = TextMuted)
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -297,7 +322,7 @@ fun GuideScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                         .clickable { onPlay(channel) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
@@ -306,10 +331,18 @@ fun GuideScreen(
                                     val isCurrent = programme.startMs <= tickMs && tickMs < programme.endMs
                                     val key = store.reminderKey(channel.id, programme.startMs, programme.title)
                                     val reminded = key in reminders
+                                    var chipFocused by remember(channel.id, programme.startMs, programme.title) {
+                                        mutableStateOf(false)
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (isCurrent) Accent else SurfaceCard,
                                         modifier = Modifier.padding(end = 8.dp)
+                                            .onFocusChanged { chipFocused = it.isFocused }
+                                            .then(
+                                                if (chipFocused) Modifier.border(2.dp, Accent, RoundedCornerShape(12.dp))
+                                                else Modifier,
+                                            )
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable {
                                                 if (isCurrent) onPlay(channel) else toggleReminder(channel, programme)
@@ -338,7 +371,7 @@ fun GuideScreen(
                                                 Spacer(Modifier.width(6.dp))
                                                 Icon(
                                                     if (reminded) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
-                                                    contentDescription = "Reminder",
+                                                    contentDescription = if (reminded) "Reminder on" else "Reminder off",
                                                     tint = if (reminded) Accent else TextMuted,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -402,7 +435,7 @@ fun GuideScreen(
                                 IconButton(onClick = { toggleReminder(channel, programme) }) {
                                     Icon(
                                         if (reminded) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
-                                        contentDescription = "Reminder",
+                                        contentDescription = if (reminded) "Reminder on" else "Reminder off",
                                         tint = if (reminded) Accent else TextMuted,
                                     )
                                 }

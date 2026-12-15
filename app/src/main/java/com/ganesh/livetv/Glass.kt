@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -30,7 +31,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -69,7 +72,17 @@ fun Modifier.liquidGlass(
             ),
         )
     }
-    val withShadow = if (elevated) {
+    // Weak TV hardware: shadows (offscreen blur per surface per frame) and the
+    // gradient overlays below are measurable frame-time costs (gfxinfo showed
+    // "slow issue draw commands" dominating during scroll/focus). On TV/leanback
+    // keep the gradient fill + rim, drop shadow and bloom/bounce overlays.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isTvLike = remember(context) {
+        val uiMode = context.getSystemService(android.app.UiModeManager::class.java)
+        uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature("android.software.leanback")
+    }
+    val withShadow = if (elevated && !isTvLike) {
         this.shadow(
             elevation = 16.dp,
             shape = shape,
@@ -79,30 +92,41 @@ fun Modifier.liquidGlass(
     } else {
         this
     }
+    // Size-dependent overlay brushes remembered by size: creating Brushes in
+    // drawBehind allocated on every draw of every glass surface (GC churn /
+    // jank while scrolling on weak TV hardware).
+    var glassSize by remember { mutableStateOf(IntSize.Zero) }
+    val bloom = remember(glassSize) {
+        if (glassSize == IntSize.Zero) null else Brush.radialGradient(
+            colors = listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
+            center = Offset(glassSize.width * 0.18f, glassSize.height * 0.04f),
+            radius = (maxOf(glassSize.width, glassSize.height) * 0.78f).coerceAtLeast(1f),
+        )
+    }
+    val bounce = remember(glassSize) {
+        if (glassSize == IntSize.Zero) null else Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.10f)),
+            startY = glassSize.height * 0.62f,
+            endY = glassSize.height.toFloat(),
+        )
+    }
     return withShadow
         .clip(shape)
         .background(fill)
         .border(borderWidth, rim, shape)
+        .onSizeChanged { glassSize = it }
         .drawBehind {
-            if (size.minDimension <= 0f) return@drawBehind
+            if (size.minDimension <= 0f || isTvLike) return@drawBehind
             // Specular bloom from the top-left corner.
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.04f),
-                    radius = (size.maxDimension * 0.78f).coerceAtLeast(1f),
-                ),
-            )
+            bloom?.let { drawRect(brush = it) }
             // Soft light bounced off the bottom edge.
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.10f)),
-                    startY = size.height * 0.62f,
-                    endY = size.height,
-                ),
-                topLeft = Offset(0f, size.height * 0.62f),
-                size = androidx.compose.ui.geometry.Size(size.width, size.height * 0.38f),
-            )
+            bounce?.let {
+                drawRect(
+                    brush = it,
+                    topLeft = Offset(0f, size.height * 0.62f),
+                    size = androidx.compose.ui.geometry.Size(size.width, size.height * 0.38f),
+                )
+            }
         }
 }
 
@@ -113,13 +137,12 @@ fun GlassAmbientBackground(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val accent = Accent
+    val bgBrush = remember {
+        Brush.verticalGradient(listOf(Color(0xFF101927), Bg, Color(0xFF070A10)))
+    }
     Box(
         modifier = modifier.drawBehind {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    listOf(Color(0xFF101927), Bg, Color(0xFF070A10)),
-                ),
-            )
+            drawRect(brush = bgBrush)
             drawCircle(
                 color = accent.copy(alpha = 0.16f),
                 radius = size.width * 0.55f,
@@ -195,6 +218,7 @@ fun GlassPillButton(
             .liquidGlass(RoundedCornerShape(999.dp), tintColor = tintColor, pressed = pressed, elevated = true)
             .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(999.dp)) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
         content = content,

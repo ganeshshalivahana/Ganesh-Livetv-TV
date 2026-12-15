@@ -43,6 +43,21 @@ class AuditRegressionTest {
     }
 
     @Test
+    fun videoAspectModeCyclesFillFitStretch() {
+        // Fullscreen defaults to crop-to-fill ("fill") so the video covers
+        // the whole panel on any screen; cycling must rotate through all
+        // three modes and fall back to "fill" for unknown stored values.
+        assertEquals("Fill screen (crop)", videoAspectLabel("fill"))
+        assertEquals("Fit screen (full frame)", videoAspectLabel("fit"))
+        assertEquals("Stretch to fill screen", videoAspectLabel("stretch"))
+        assertEquals("fit", nextVideoAspectMode("fill"))
+        assertEquals("stretch", nextVideoAspectMode("fit"))
+        assertEquals("fill", nextVideoAspectMode("stretch"))
+        assertEquals("fill", nextVideoAspectMode("bogus"))
+        assertEquals("fill", nextVideoAspectMode(""))
+    }
+
+    @Test
     fun epgNowAndNextEdgeCases() {
         val progs = listOf(
             Programme("A", 1_000L, 2_000L),

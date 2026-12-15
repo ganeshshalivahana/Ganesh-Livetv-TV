@@ -27,6 +27,31 @@ import java.util.Locale
  * Movies/GaneshLiveTV/recordings. Works for plain media playlists and
  * one-level master playlists (first variant). Best-effort by design.
  */
+/** Hard cap for one downloaded HLS segment held in memory (segments are a few MB). */
+internal const val MAX_SEGMENT_BYTES = 16 * 1024 * 1024
+
+/** Cap for a fetched HLS playlist text (playlists are KBs, never MBs unbounded). */
+internal const val MAX_PLAYLIST_TEXT_BYTES = 5 * 1024 * 1024
+
+/**
+ * Reads [input] fully, returning null if more than [maxBytes] bytes arrive —
+ * a broken/hostile server must not be able to OOM the recorder by streaming
+ * an unbounded "segment". Runs on the recorder's IO dispatcher.
+ */
+internal fun readCappedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    var total = 0
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
+
 object Recorder {
     private const val MAX_RECORDING_BYTES = 1_500_000_000L
     var isRecording by mutableStateOf(false)
@@ -34,6 +59,10 @@ object Recorder {
     var currentFile: File? by mutableStateOf(null)
         private set
     var startedAtMs by mutableStateOf(0L)
+        private set
+
+    /** Terminal failure of the current/last recording (storage full, etc.). */
+    var recordingError by mutableStateOf<String?>(null)
         private set
 
     private var job: Job? = null
@@ -47,26 +76,64 @@ object Recorder {
 
     fun listRecordings(context: Context): List<File> =
         recordingsDir(context).listFiles()
-            ?.filter { it.isFile }
+            // Finalized recordings only: in-progress *.tmp files (and orphans
+            // left by a killed process) are not presented as valid recordings.
+            ?.filter { it.isFile && it.name.endsWith(".ts") }
             ?.sortedByDescending { it.lastModified() }
             .orEmpty()
 
     fun start(context: Context, channel: Channel) {
         if (isRecording) return
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        recordingError = null
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss.SSS", Locale.US).format(Date())
         val safeName = channel.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
-        val file = File(recordingsDir(context), "${safeName}_$stamp.ts")
-        runCatching { file.createNewFile() }
-        currentFile = file
+        val dir = recordingsDir(context)
+        // Record into a .tmp file and rename to .ts on stop/finish: a kill
+        // mid-recording leaves an invisible .tmp orphan instead of a partial
+        // file masquerading as a complete recording. Millisecond stamp +
+        // createNewFile() check prevent same-second name collisions from
+        // silently truncating a previous recording.
+        var tmpFile = File(dir, "${safeName}_$stamp.tmp")
+        var finalFile = File(dir, "${safeName}_$stamp.ts")
+        var suffix = 2
+        while (!runCatching { tmpFile.createNewFile() }.getOrDefault(false)) {
+            if (suffix > 10) {
+                recordingError = "Couldn't start recording — storage unavailable"
+                return
+            }
+            tmpFile = File(dir, "${safeName}_${stamp}_$suffix.tmp")
+            finalFile = File(dir, "${safeName}_${stamp}_$suffix.ts")
+            suffix++
+        }
+        currentFile = finalFile
         startedAtMs = System.currentTimeMillis()
         isRecording = true
         job = scope.launch {
+            var failed = false
             try {
-                runRecording(channel, file)
+                runRecording(channel, tmpFile)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // User pressed stop: finalize the partial recording below.
             } catch (_: Throwable) {
-                // Best-effort recording: segment/network failures are transient.
+                // Terminal (e.g. storage open/write failure) — not transient.
+                failed = true
             }
-            withContext(Dispatchers.Main) {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    if (tmpFile.isFile && tmpFile.length() > 0L) {
+                        if (!tmpFile.renameTo(finalFile) && finalFile.exists()) {
+                            // Target appeared meanwhile: keep data odd-named
+                            // rather than overwriting the existing recording.
+                            val alt = File(dir, finalFile.name.removeSuffix(".ts") + "_1.ts")
+                            tmpFile.renameTo(alt)
+                        }
+                    } else if (tmpFile.isFile) {
+                        tmpFile.delete()
+                    }
+                }
+                if (failed) {
+                    recordingError = "Recording stopped — storage error (disk full?)"
+                }
                 isRecording = false
             }
         }
@@ -106,9 +173,17 @@ object Recorder {
                         val segUrl = resolve(streamUrl, seg)
                         if (!seen.add(segUrl)) continue
                         val bytes = fetchBytes(segUrl, ua, headers) ?: continue
+                        // Re-check after the (non-cancellable) download: stop()
+                        // during a fetch must not append one more segment.
+                        if (!currentCoroutineContext().isActive) break
                         out.write(bytes)
                         out.flush()
                     }
+                } catch (e: java.io.IOException) {
+                    // Write/flush failures (e.g. ENOSPC disk full) are terminal:
+                    // retrying would spin forever writing nothing, because the
+                    // byte-cap check observes only successful writes.
+                    throw e
                 } catch (_: Exception) {
                     // transient network hiccup: retry on next loop
                 }
@@ -139,7 +214,9 @@ object Recorder {
         val conn = openConn(url, ua, headers)
         return try {
             if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.bufferedReader().readText() }
+            conn.inputStream.use { input ->
+                readCappedBytes(input, MAX_PLAYLIST_TEXT_BYTES)?.toString(Charsets.UTF_8)
+            }
         } catch (_: Exception) {
             null
         } finally {
@@ -151,7 +228,7 @@ object Recorder {
         val conn = openConn(url, ua, headers)
         return try {
             if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes() }
+            conn.inputStream.use { readCappedBytes(it, MAX_SEGMENT_BYTES) }
         } catch (_: Exception) {
             null
         } finally {

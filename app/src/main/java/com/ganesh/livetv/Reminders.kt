@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -22,18 +23,32 @@ object ReminderScheduler {
     private const val CHANNEL_NAME = "Programme reminders"
     private const val LEAD_MS = 5 * 60_000L
 
-    fun schedule(context: Context, channelId: String, channelName: String, title: String, startMs: Long) {
-        val triggerAt = startMs - LEAD_MS
-        if (triggerAt <= System.currentTimeMillis()) return
+    /**
+     * @return true only if an alarm was actually registered. Programmes
+     * starting within the lead window fire as soon as possible instead of
+     * being silently dropped (callers persist the bell only on true);
+     * programmes that already started return false.
+     */
+    fun schedule(context: Context, channelId: String, channelName: String, title: String, startMs: Long): Boolean {
+        val now = System.currentTimeMillis()
+        if (startMs <= now) return false
+        val triggerAt = maxOf(startMs - LEAD_MS, now)
+        // Remember the display name so the boot receiver can rebuild the
+        // notification text after a reboot (channel lists aren't loaded then).
+        context.getSharedPreferences("reminder_names", Context.MODE_PRIVATE)
+            .edit().putString(channelId, channelName.take(128)).apply()
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pi = pendingIntent(context, channelId, channelName, title, startMs, create = true) ?: return
-        try {
+        val pi = pendingIntent(context, channelId, channelName, title, startMs, create = true) ?: return false
+        return try {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            true
         } catch (_: SecurityException) {
             // Exact/while-idle restrictions on some OEMs: fall back to plain set.
             try {
                 am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                true
             } catch (_: Exception) {
+                false
             }
         }
     }
@@ -82,6 +97,40 @@ object ReminderScheduler {
                 )
             }
         }
+    }
+}
+
+/**
+ * Re-registers programme reminder alarms after a reboot. AlarmManager alarms
+ * don't survive reboot; without this the persisted bells kept showing "on"
+ * while nothing ever fired. Keyword-alert keys are forgotten for future
+ * programmes so the next launch's keyword effect re-schedules them with
+ * their real titles (not recoverable from the alerted key alone).
+ */
+class BootReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        ReminderScheduler.ensureChannel(context)
+        val store = Store(context)
+        val names = context.getSharedPreferences("reminder_names", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        store.reminders().forEach { key ->
+            val parts = key.split("|", limit = 3)
+            if (parts.size == 3) {
+                val startMs = parts[1].toLongOrNull()
+                if (startMs != null && startMs > now) {
+                    val fallbackName = parts[0].substringBefore('@')
+                    ReminderScheduler.schedule(
+                        context,
+                        parts[0],
+                        names.getString(parts[0], fallbackName) ?: fallbackName,
+                        Uri.decode(parts[2]),
+                        startMs,
+                    )
+                }
+            }
+        }
+        store.forgetFutureAlerted(now)
     }
 }
 

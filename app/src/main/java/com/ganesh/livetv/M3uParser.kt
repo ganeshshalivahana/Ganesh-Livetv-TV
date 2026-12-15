@@ -93,28 +93,44 @@ object M3uParser {
                 ?.ifBlank { "General" }
                 ?: "General"
 
-            val referrer = options["http-referrer"]
-                ?: attrs["referrer"]
-                ?: attrs["http-referrer"]
-            val userAgent = options["http-user-agent"]
-                ?: attrs["user-agent"]
-                ?: attrs["http-user-agent"]
+            val referrer = headerSafe(
+                options["http-referrer"] ?: attrs["referrer"] ?: attrs["http-referrer"],
+                maxLen = 1024,
+            )
+            val userAgent = headerSafe(
+                options["http-user-agent"] ?: attrs["user-agent"] ?: attrs["http-user-agent"],
+                maxLen = 512,
+            )
 
-            val tvgId = attrs["tvg-id"]?.trim()?.takeIf { it.isNotEmpty() }
+            // Channel ids are embedded in easily-corrupted stores (recents and
+            // favourite-order joined on '|', reminders 'id|start|title', EPG
+            // TSV keyed by raw id): strip separators/control chars so one
+            // hostile playlist entry can't fragment prefs or EPG matching.
+            val tvgId = attrs["tvg-id"]
+                ?.filter { it.code >= 0x20 && it != '|' && it != '\t' }
+                ?.trim()?.take(256)?.takeIf { it.isNotBlank() }
             val id = tvgId ?: "u${(cleanName + "|" + url).hashCode().toUInt().toString(16)}"
 
             return Channel(
                 id = id,
                 name = cleanName,
-                logoUrl = attrs["tvg-logo"]?.trim()?.takeIf { it.isNotEmpty() },
+                logoUrl = urlSafe(attrs["tvg-logo"]),
                 group = group,
                 url = url,
                 quality = quality,
-                referrer = referrer?.takeIf { it.isNotBlank() },
-                userAgent = userAgent?.takeIf { it.isNotBlank() },
+                referrer = referrer,
+                userAgent = userAgent,
             )
         }
     }
+
+    /** Printable-ASCII only (HTTP header values must be), length-capped. */
+    private fun headerSafe(value: String?, maxLen: Int): String? =
+        value?.filter { it.code in 0x20..0x7e }?.trim()?.take(maxLen)?.takeIf { it.isNotBlank() }
+
+    /** No whitespace/control characters in URLs, length-capped. */
+    private fun urlSafe(value: String?): String? =
+        value?.filter { it.code > 0x20 }?.take(2048)?.takeIf { it.isNotBlank() }
 
     private fun parseExtInf(line: String): Pending {
         val attrs = mutableMapOf<String, String>()

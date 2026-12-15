@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,9 +107,15 @@ fun SplitBrowseHome(
     onOpenSettings: () -> Unit = {},
     onOpenMultiView: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
+    // Hoisted browse state: home is disposed while Player/Guide/Settings show,
+    // so preview selection + list scroll/focus must live in the caller or
+    // returning home resets to channel 1 and hijacks mini-player playback.
+    previewId: String? = null,
+    onPreviewIdChange: (String?) -> Unit = {},
+    listState: LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    previewSuspended: Boolean = false,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
-    var previewId by remember { mutableStateOf<String?>(null) }
     var numberBuffer by remember { mutableStateOf("") }
     val firstFocusRequester = remember { FocusRequester() }
     var focusDone by remember { mutableStateOf(false) }
@@ -121,7 +130,20 @@ fun SplitBrowseHome(
     // 300ms settle debounce: single Down presses react almost immediately,
     // while holding Down (focus keeps moving, timer keeps resetting) still
     // only loads the channel where focus finally stops.
-    LaunchedEffect(previewChannel?.id) {
+    // Wall-clock tick so NOW labels/progress refresh as programmes roll over
+    // (previously captured once and frozen for the whole home session).
+    var nowTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            nowTickMs = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(previewChannel?.id, previewSuspended) {
+        // Mini-player session active (Back from player): keep its channel
+        // playing instead of auto-zapping the preview to the first entry.
+        if (previewSuspended) return@LaunchedEffect
         val ch = previewChannel ?: return@LaunchedEffect
         delay(300)
         if (holder.channel?.id != ch.id) {
@@ -173,6 +195,7 @@ fun SplitBrowseHome(
                 .fillMaxSize()
                 .focusRestorer()
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = if (isTv) 24.dp else 16.dp)
                 .then(
                     if (digitEntry) {
@@ -231,15 +254,15 @@ fun SplitBrowseHome(
                     Text(subtitle, color = TextMuted, fontSize = if (isTv) 14.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 headerActions()
-                GlassCircleButton(onClick = onOpenTheme, size = if (isTv) 50.dp else 44.dp) {
+                GlassCircleButton(onClick = onOpenTheme, size = if (isTv) 50.dp else 48.dp) {
                     Icon(Icons.Filled.Palette, contentDescription = "Theme accent", tint = Accent, modifier = Modifier.size(24.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                GlassCircleButton(onClick = onOpenGuide, size = if (isTv) 50.dp else 44.dp) {
+                GlassCircleButton(onClick = onOpenGuide, size = if (isTv) 50.dp else 48.dp) {
                     Icon(Icons.Filled.Schedule, contentDescription = "TV Guide", tint = TextPrimary, modifier = Modifier.size(24.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                GlassCircleButton(onClick = onOpenSettings, size = if (isTv) 50.dp else 44.dp) {
+                GlassCircleButton(onClick = onOpenSettings, size = if (isTv) 50.dp else 48.dp) {
                     Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = TextPrimary, modifier = Modifier.size(24.dp))
                 }
             }
@@ -287,6 +310,7 @@ fun SplitBrowseHome(
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             onOpenMultiView = onOpenMultiView,
+                            nowMs = nowTickMs,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         ChannelListPane(
@@ -299,7 +323,7 @@ fun SplitBrowseHome(
                             previewId = previewChannel?.id,
                             isTv = isTv,
                             firstFocusRequester = firstFocusRequester,
-                            onFocusChannel = { previewId = it.id },
+                            onFocusChannel = { onPreviewIdChange(it.id) },
                             onFirstPlaced = { requestInitialFocus() },
                             onTapChannel = { ch ->
                                 if (isTv) {
@@ -307,10 +331,12 @@ fun SplitBrowseHome(
                                 } else if (ch.id == previewChannel?.id && holder.player != null) {
                                     onWatch(ch, listChannels)
                                 } else {
-                                    previewId = ch.id
+                                    onPreviewIdChange(ch.id)
                                 }
                             },
                             onToggleFavorite = onToggleFavorite,
+                            nowMs = nowTickMs,
+                            listState = listState,
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         )
                     }
@@ -329,7 +355,7 @@ fun SplitBrowseHome(
                             previewId = previewChannel?.id,
                             isTv = isTv,
                             firstFocusRequester = firstFocusRequester,
-                            onFocusChannel = { previewId = it.id },
+                            onFocusChannel = { onPreviewIdChange(it.id) },
                             onFirstPlaced = { requestInitialFocus() },
                             onTapChannel = { ch ->
                                 if (isTv) {
@@ -337,10 +363,12 @@ fun SplitBrowseHome(
                                 } else if (ch.id == previewChannel?.id && holder.player != null) {
                                     onWatch(ch, listChannels)
                                 } else {
-                                    previewId = ch.id
+                                    onPreviewIdChange(ch.id)
                                 }
                             },
                             onToggleFavorite = onToggleFavorite,
+                            nowMs = nowTickMs,
+                            listState = listState,
                             modifier = Modifier.weight(0.38f).fillMaxHeight(),
                         )
                         PreviewPane(
@@ -354,6 +382,7 @@ fun SplitBrowseHome(
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             onOpenMultiView = onOpenMultiView,
+                            nowMs = nowTickMs,
                             modifier = Modifier.weight(0.62f).fillMaxHeight(),
                         )
                     }
@@ -390,15 +419,17 @@ private fun ChannelListPane(
     onTapChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     modifier: Modifier = Modifier,
+    nowMs: Long = System.currentTimeMillis(),
+    listState: LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val numberById = remember(allChannels) {
         allChannels.mapIndexed { index, ch -> ch.id to (index + 1) }.toMap()
     }
     // One pass for every row's "now playing" label (instead of sorting each
     // row's programme list during composition on every focus change).
-    val nowTitles = remember(epg, listChannels) {
-        val now = System.currentTimeMillis()
-        listChannels.associate { it.id to Epg.nowAndNext(epg[it.id].orEmpty(), now).first }
+    // Keyed on nowMs (30s tick from SplitBrowseHome) so labels roll over.
+    val nowTitles = remember(epg, listChannels, nowMs) {
+        listChannels.associate { it.id to Epg.nowAndNext(epg[it.id].orEmpty(), nowMs).first }
     }
     Column(
         modifier
@@ -424,7 +455,8 @@ private fun ChannelListPane(
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(listChannels, key = { _, ch -> ch.id }, contentType = { _, _ -> "channel" }) { index, channel ->
@@ -511,7 +543,7 @@ private fun ChannelListPane(
                                 Icon(Icons.Filled.Star, contentDescription = "Favorite", tint = Accent, modifier = Modifier.size(20.dp))
                             }
                         } else {
-                            IconButton(onClick = { onToggleFavorite(channel) }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { onToggleFavorite(channel) }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     if (channel.id in favorites) Icons.Filled.Star else Icons.Filled.StarBorder,
                                     contentDescription = "Favorite",
@@ -540,9 +572,9 @@ private fun PreviewPane(
     onToggleFavorite: (Channel) -> Unit,
     onWatch: () -> Unit,
     modifier: Modifier = Modifier,
+    nowMs: Long = System.currentTimeMillis(),
 ) {
-    val nowMs = remember { System.currentTimeMillis() }
-    val (nowProgramme, nextProgramme) = remember(channel?.id, programmes) {
+    val (nowProgramme, nextProgramme) = remember(channel?.id, programmes, nowMs) {
         Epg.nowAndNext(programmes, nowMs)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -573,13 +605,19 @@ private fun PreviewPane(
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
-                            this.player = holder.player
                             useController = false
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            // Keep previous frame visible while the previewed
+                            // channel loads instead of flashing black.
+                            setKeepContentOnPlayerReset(true)
                             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        }
+                        }.also { holder.bindPlayerView(it) }
                     },
-                    update = { view -> view.player = holder.player },
+                    // Shared-player surface transfer via switchTargetView (see
+                    // LivePlayerHolder.bindPlayerView): bare assignment raced
+                    // the fullscreen player's binding on preview transitions.
+                    update = { view -> holder.bindPlayerView(view) },
+                    onRelease = { holder.unbindPlayerView(it) },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

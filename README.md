@@ -9,6 +9,7 @@ A standalone Android TV & phone IPTV player with a built-in 106-channel Telugu/g
 - **Fullscreen player** — opens clean; OK shows glass controls with an EPG panel (Now/Next/upcoming + reminder bells), auto-hides after 4s, channel-number OSD on every zap
 - **EPG** — values from Open-EPG / iptv-epg.org, streamed XMLTV parse with on-device cache, Now/Next progress, full programme guide with search + reminders, cable-style time grid, keyword alerts, and a “For You” rail
 - **Premium playback** — HD enhance (Lanczos upscale on phones), quality selector (Auto–360p), live stream-info overlay (resolution/fps/bitrate/buffer/behind-live), audio & subtitle track picker, timeshift (pause live, −30s, back-to-live), audio-only mode, sleep timer, picture-in-picture
+- **Video size** — fullscreen fills the whole screen on any TV/phone size: **Fill** (crop-to-fill, default, no black bars), **Fit** (whole frame, letterboxed) or **Stretch**; cycled from the player’s aspect button and remembered
 - **Multi-view 2×2** — four muted tiles; arrows move focus, CH± changes a tile’s channel, OK toggles its sound
 - **Record** — one-tap HLS recording from the player to local storage
 - **Playlists** — built-in playlist, open any `.m3u` file or URL, saved-playlist library, channels-in-current-file browser, channel manager (hide channels everywhere, reorder favourites)

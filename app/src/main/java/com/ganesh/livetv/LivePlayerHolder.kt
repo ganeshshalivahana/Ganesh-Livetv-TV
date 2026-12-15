@@ -28,9 +28,28 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.cancelChildren
+
+/** Cap for the auto-repair index download (iptv-org India list is a few MB). */
+private const val MAX_REPAIR_INDEX_BYTES = 8 * 1024 * 1024
 
 private const val DEFAULT_STREAM_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+
+/** Next fullscreen video-size mode when cycled: fill -> fit -> stretch -> fill. */
+fun nextVideoAspectMode(current: String): String = when (current) {
+    "fill" -> "fit"
+    "fit" -> "stretch"
+    else -> "fill"
+}
+
+/** Human label for a fullscreen video-size mode (player toast / button). */
+fun videoAspectLabel(mode: String): String = when (mode) {
+    "fit" -> "Fit screen (full frame)"
+    "stretch" -> "Stretch to fill screen"
+    else -> "Fill screen (crop)"
+}
 
 /** One selectable audio/subtitle track (for the player Tracks dialog). */
 data class TrackOption(val type: Int, val groupIndex: Int, val trackIndex: Int, val label: String)
@@ -44,11 +63,29 @@ data class StreamInfo(
     val behindLiveSec: Int,
 )
 
-/** Backup stream URLs tried automatically when the primary source fails. */
+/**
+ * Error codes the HD-enhance effect chain can plausibly cause. When one of
+ * these fires while enhance is on, the holder drops enhance and reloads once
+ * (self-healing) instead of surfacing a dead player. FAILED_RUNTIME_CHECK is
+ * included: the Lanczos/contrast effects can fail an internal runtime check
+ * (e.g. when the surface is resized moving preview -> player on phones),
+ * which previously left the channel stuck on an error screen.
+ */
+// NOTE: BEHIND_LIVE_WINDOW is deliberately NOT here — live-window drift is
+// handled by its own bounded seek-retry path and must not disable HD enhance
+// permanently for an unrelated failure.
+internal fun isEnhanceFailure(errorCode: Int): Boolean =
+    errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
+
+/**
+ * Backup stream URLs tried automatically when the primary source fails.
+ * Only unsigned, public feeds belong here: a previously committed signed CDN
+ * URL (bearer token in source/APK, replayable by anyone) was removed in the
+ * audit — rotate/revoke it provider-side; git history still contains it.
+ */
 private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
-    "StudioOnePlus.in@SD" to listOf(
-        "https://d2gvyg6lvauoko.cloudfront.net/230226/studiooneplus/playlist.m3u8?hdnts=st=1735898689~exp=1835898688~acl=*~hmac=f5fe24724fe05481e3841f9eb5ab8efdee0a3dd83645ae9dcf45703f525bab7b",
-    ),
     "NewsX.in@SD" to listOf(
         "https://mumt01.tangotv.in/O5aw8Zn3NEWSX/index.m3u8",
     ),
@@ -113,7 +150,7 @@ class LivePlayerHolder(
     private var currentUseEffects = false
     private var currentMuted = false
     private var healthyReported = false
-    private var appliedHeaderKey: String? = null
+    private var appliedLoadKey: String? = null
 
     private var trackSelector: DefaultTrackSelector? = null
     private var repairUrls: List<String> = emptyList()
@@ -121,17 +158,102 @@ class LivePlayerHolder(
     private var repairIndexCache: String? = null
     private val repairScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** Bumped on every new playback attempt; stale async repair results check it. */
+    private var playbackGeneration = 0
+
+    /** The PlayerView currently attached to [player] (preview or fullscreen). */
+    private var boundPlayerView: PlayerView? = null
+
+    /**
+     * Attach [player] to [view] via Media3's switchTargetView (new view first,
+     * old view detached after) instead of a bare `view.player = …` assignment.
+     * With a single shared player moving between the home preview and the
+     * fullscreen player, Compose disposal order is unspecified; a bare
+     * assignment can let the dying view clear/repoint the surface, leaving
+     * black/frozen video or stalling the main thread. Both views must call
+     * this (factory + update) and [unbindPlayerView] on release.
+     */
+    fun bindPlayerView(view: PlayerView) {
+        val p = player ?: return
+        val old = boundPlayerView
+        if (old === view) {
+            // Same view, possibly a NEW player instance (rebuild zap): Media3's
+            // switchTargetView returns immediately when old == new WITHOUT
+            // setting the player, which would leave this view attached to the
+            // old released player (black screen, endless buffering). Assign
+            // directly in that case (setPlayer handles the instance switch).
+            if (view.player !== p) view.player = p
+            return
+        }
+        PlayerView.switchTargetView(p, old, view)
+        boundPlayerView = view
+    }
+
+    /** Detach [view] only if it is still the bound target (a newer view may have taken over). */
+    fun unbindPlayerView(view: PlayerView) {
+        if (boundPlayerView === view) {
+            view.player = null
+            boundPlayerView = null
+        }
+    }
+
     /** User quality cap: "Auto", "1080p", "720p", "480p" or "360p". */
     var qualityCapLabel by mutableStateOf("Auto")
         private set
 
+    /**
+     * Fullscreen video size: "fill" (crop-to-fill the whole screen, default),
+     * "fit" (whole frame, may letterbox) or "stretch" (fill exactly, distorted).
+     * Persisted so the choice applies on every TV/phone and survives restarts.
+     */
+    var videoAspectMode by mutableStateOf(store.videoAspectMode())
+        private set
+
+    fun cycleVideoAspectMode(): String {
+        val next = nextVideoAspectMode(videoAspectMode)
+        videoAspectMode = next
+        store.setVideoAspectMode(next)
+        return next
+    }
+
     fun play(ch: Channel, muted: Boolean = false) {
         currentMuted = muted
         val existing = player
-        if (existing != null && channel?.id == ch.id && currentUrl == urlAt(ch, altIndex)) {
+        // Fast return only for a healthy already-loaded player: after a
+        // terminal error/state-idle the same condition must fall through and
+        // actually reload instead of leaving the stale error on screen.
+        if (existing != null && channel?.id == ch.id && currentUrl == urlAt(ch, altIndex) &&
+            error == null && existing.playbackState != Player.STATE_IDLE
+        ) {
             existing.volume = if (muted) 0f else 1f
             existing.playWhenReady = true
             return
+        }
+        // New playback attempt: invalidate any in-flight auto-repair result.
+        playbackGeneration++
+        if (channel?.id != ch.id) {
+            // Recording is tied to the channel being played: zapping (incl.
+            // home-preview focus changes) stops it instead of silently
+            // continuing to record the previous channel's URL forever.
+            Recorder.stop()
+            // Per-channel track picks/overrides must not leak into the next
+            // channel on the fast-path reused selector. Skipped when the user
+            // made no manual pick: setParameters then would only re-trigger
+            // track reselection on every zap for no benefit.
+            if (chosenTracks.isNotEmpty()) {
+                chosenTracks.clear()
+                trackSelector?.let { ts ->
+                    runCatching {
+                        ts.setParameters(
+                            ts.buildUponParameters()
+                                .clearSelectionOverrides(C.TRACK_TYPE_AUDIO)
+                                .clearSelectionOverrides(C.TRACK_TYPE_VIDEO)
+                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
+                                .build(),
+                        )
+                    }
+                }
+            }
         }
         altIndex = 0
         behindRetries = 0
@@ -143,14 +265,7 @@ class LivePlayerHolder(
         isBuffering = true
         isPlaying = false
         channel = ch
-        if (existing != null && appliedHeaderKey == headerKey(ch)) {
-            // Fast path: same headers (the vast majority of channels) — swap
-            // the media item on the existing player instead of rebuilding it.
-            currentUseEffects = store.enhanceEnabled()
-            reload(existing, urlAt(ch, 0))
-        } else {
-            startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
-        }
+        requestPlayback(ch, urlAt(ch, 0))
     }
 
     /** Mute/unmute the already-loaded channel without restarting it. */
@@ -305,24 +420,27 @@ class LivePlayerHolder(
 
     fun retry() {
         val ch = channel ?: return
+        playbackGeneration++
         altIndex = 0
         behindRetries = 0
         enhanceDroppedForChannel = false
         error = null
         isBuffering = true
-        val existing = player
-        if (existing != null && appliedHeaderKey == headerKey(ch)) {
-            currentUseEffects = store.enhanceEnabled()
-            reload(existing, urlAt(ch, 0))
-        } else {
-            startPlayer(ch, urlAt(ch, 0), store.enhanceEnabled())
-        }
+        requestPlayback(ch, urlAt(ch, 0))
     }
 
     fun setEnhance(on: Boolean) {
         currentUseEffects = on
-        runCatching {
-            player?.setVideoEffects(if (on) enhanceEffects(isTvDevice) else emptyList())
+        val p = player ?: return
+        val result = runCatching {
+            p.setVideoEffects(if (on) enhanceEffects(isTvDevice) else emptyList())
+        }
+        // Synchronous rejection (some GPUs/surfaces): don't leave the UI and
+        // store claiming enhance is on when no effects were applied.
+        if (on && result.isFailure) {
+            currentUseEffects = false
+            store.setEnhanceEnabled(false)
+            onEnhanceDropped()
         }
     }
 
@@ -332,11 +450,17 @@ class LivePlayerHolder(
 
     fun stop() {
         wasPlayingBeforeBackground = false
+        Recorder.stop()
+        playbackGeneration++
+        repairScope.coroutineContext.cancelChildren()
+        repairIndexCache = null
+        boundPlayerView = null
+        chosenTracks.clear()
         player?.release()
         player = null
         channel = null
         currentUrl = null
-        appliedHeaderKey = null
+        appliedLoadKey = null
         isPlaying = false
         isBuffering = false
         error = null
@@ -350,15 +474,61 @@ class LivePlayerHolder(
      * its own ~2.8 Mbps bitrate and occasionally stalls one for 30s+, so it
      * needs deep-buffer treatment: join ~75s behind the live edge with a
      * 90s buffer cushion that absorbs server stalls instead of freezing.
-     * The "|slow-live" header-key suffix forces a player rebuild (with the
-     * matching load control / timeouts) only when entering/leaving it.
+     * The "slow" load-control key forces a player rebuild (matching load
+     * control/timeouts) only when entering/leaving it; UA/Referer-only
+     * changes swap the media source factory on the existing player instead.
      */
     private fun isSlowLiveChannel(ch: Channel): Boolean = ch.id == "SunGemini.in@SD"
 
-    private fun headerKey(ch: Channel): String =
-        (ch.userAgent ?: DEFAULT_STREAM_UA) + "|" + (ch.referrer ?: "") +
-            if (isSlowLiveChannel(ch)) "|slow-live" else "" +
-            "|perf:" + store.perfMode()
+    /** Load-control-affecting key: changing it needs a full player rebuild. */
+    private fun loadControlKey(ch: Channel): String =
+        (if (isSlowLiveChannel(ch)) "slow" else "normal") + "|perf:" + store.perfMode()
+
+    /**
+     * UA/Referer for the NEXT data source the player creates. Media3 1.8 has
+     * no runtime setMediaSourceFactory (the impl's factory is final), so the
+     * player is built once with a factory that snapshots these volatile
+     * fields at data-source creation time; updating them before
+     * setMediaItem switches headers for the new channel without releasing
+     * and recreating ExoPlayer + its decoders on every such zap.
+     */
+    @Volatile private var currentUserAgent: String = DEFAULT_STREAM_UA
+    @Volatile private var currentReferrer: String? = null
+
+    private fun headerDataSourceFactory(connectMs: Int, readMs: Int): androidx.media3.datasource.DataSource.Factory =
+        object : androidx.media3.datasource.DataSource.Factory {
+            override fun createDataSource(): androidx.media3.datasource.DataSource {
+                val ds = DefaultHttpDataSource.Factory()
+                    .setUserAgent(currentUserAgent)
+                    .setConnectTimeoutMs(connectMs)
+                    .setReadTimeoutMs(readMs)
+                    .setAllowCrossProtocolRedirects(true)
+                    .createDataSource()
+                currentReferrer?.let { ds.setRequestProperty("Referer", it) }
+                return ds
+            }
+        }
+
+    private fun applySourceHeaders(ch: Channel) {
+        currentUserAgent = ch.userAgent ?: DEFAULT_STREAM_UA
+        currentReferrer = ch.referrer
+    }
+
+    /**
+     * Start [url] on the existing player when only UA/Referer changed (the
+     * header factory picks the new values up for the new media item). Full
+     * rebuild only when the load-control profile (slow-live/perf) changes.
+     */
+    private fun requestPlayback(ch: Channel, url: String) {
+        val existing = player
+        if (existing != null && appliedLoadKey == loadControlKey(ch)) {
+            applySourceHeaders(ch)
+            currentUseEffects = store.enhanceEnabled()
+            reload(existing, url)
+        } else {
+            startPlayer(ch, url, store.enhanceEnabled())
+        }
+    }
 
     private fun mediaItemFor(url: String): MediaItem {
         val ch = channel ?: return MediaItem.fromUri(url)
@@ -388,12 +558,13 @@ class LivePlayerHolder(
     /**
      * Auto-repair: when every known URL for a channel fails, hunt the
      * iptv-org India index for other feeds of the same tvg-id (plus an
-     * http/https scheme swap) and try those before giving up.
+     * http->https scheme upgrade) and try those before giving up.
      */
     private fun findRepairUrls(ch: Channel): List<String> {
+        // Upgrade-only: never downgrade an https stream to cleartext http
+        // (URLs can carry signed query tokens; the LAN may be hostile).
         val swapped = when {
             ch.url.startsWith("http://") -> "https://" + ch.url.removePrefix("http://")
-            ch.url.startsWith("https://") -> "http://" + ch.url.removePrefix("https://")
             else -> null
         }
         val found = mutableListOf<String>()
@@ -433,7 +604,11 @@ class LivePlayerHolder(
         }
         try {
             if (conn.responseCode !in 200..299) return ""
-            return conn.inputStream.use { it.bufferedReader().readText() }
+            // Capped: a hostile/redirected endpoint streaming unbounded data
+            // must not OOM the process (the index is only a few MB).
+            return conn.inputStream.use { input ->
+                readCappedBytes(input, MAX_REPAIR_INDEX_BYTES)?.toString(Charsets.UTF_8) ?: ""
+            }
         } finally {
             conn.disconnect()
         }
@@ -454,21 +629,30 @@ class LivePlayerHolder(
         currentUseEffects = useEffects
         currentUrl = url
         healthyReported = false
-        appliedHeaderKey = headerKey(ch)
+        appliedLoadKey = loadControlKey(ch)
+        applySourceHeaders(ch)
         player?.release()
 
-        val headers = mutableMapOf<String, String>()
-        ch.referrer?.let { headers["Referer"] = it }
         val slowLive = isSlowLiveChannel(ch)
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(ch.userAgent ?: DEFAULT_STREAM_UA)
-            .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(if (slowLive) 20_000 else 15_000)
-            .setReadTimeoutMs(if (slowLive) 30_000 else 15_000)
-            .setAllowCrossProtocolRedirects(true)
-        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val created = ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            // Start zaps at a conservative bitrate estimate: the adaptive
+            // selector's fast initial pick otherwise downloads the first
+            // (often high-bitrate) segment slowly, delaying first frame.
+            // It ramps up within seconds as real bandwidth samples arrive.
+            .setBandwidthMeter(
+                androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+                    .Builder(appContext)
+                    .setInitialBitrateEstimate(1_500_000)
+                    .build(),
+            )
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    headerDataSourceFactory(
+                        connectMs = if (slowLive) 20_000 else 15_000,
+                        readMs = if (slowLive) 30_000 else 15_000,
+                    ),
+                ),
+            )
             .setLoadControl(
                 if (slowLive) {
                     // Slow-server cushion (see isSlowLiveChannel): deep
@@ -533,11 +717,7 @@ class LivePlayerHolder(
                         val p = player ?: return
                         val code = playerError.errorCode
                         // Self-healing: effects failed -> drop them and reload.
-                        if (currentUseEffects && !enhanceDroppedForChannel &&
-                            (code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
-                                code == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
-                                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
-                        ) {
+                        if (currentUseEffects && !enhanceDroppedForChannel && isEnhanceFailure(code)) {
                             enhanceDroppedForChannel = true
                             store.setEnhanceEnabled(false)
                             onEnhanceDropped()
@@ -562,9 +742,13 @@ class LivePlayerHolder(
                         if (!repairTried) {
                             repairTried = true
                             isBuffering = true
+                            val gen = playbackGeneration
                             repairScope.launch {
                                 val alts = withContext(Dispatchers.IO) { findRepairUrls(chNow) }
-                                if (channel?.id != chNow.id) return@launch
+                                // Stale repair (user retried/zapped meanwhile,
+                                // incl. back to this same channel): drop it
+                                // instead of hijacking the fresh playback.
+                                if (gen != playbackGeneration || channel?.id != chNow.id) return@launch
                                 if (alts.isEmpty()) {
                                     isBuffering = false
                                     error = playerError.errorCodeName + ": " +
@@ -587,7 +771,13 @@ class LivePlayerHolder(
                     }
                 })
                 if (useEffects) {
-                    runCatching { setVideoEffects(enhanceEffects(isTvDevice)) }
+                    runCatching { setVideoEffects(enhanceEffects(isTvDevice)) }.onFailure {
+                        // Keep holder/store/UI in sync when the device rejects
+                        // the effect chain synchronously.
+                        currentUseEffects = false
+                        store.setEnhanceEnabled(false)
+                        onEnhanceDropped()
+                    }
                 }
                 volume = if (currentMuted) 0f else 1f
                 setMediaItem(mediaItemFor(url))

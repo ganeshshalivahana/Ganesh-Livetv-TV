@@ -25,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,17 +35,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
@@ -128,6 +132,10 @@ fun PlayerScreen(
     onChannelChange: (Channel) -> Unit,
     enhanceEnabled: Boolean,
     onEnhanceChange: (Boolean) -> Unit,
+    // Sleep deadline is owned by the caller (MainActivity) so it survives
+    // leaving this screen to the mini-player/home preview.
+    sleepMinutes: Int = 0,
+    onSleepChange: (Int) -> Unit = {},
     epgProgrammes: List<Programme> = emptyList(),
     reminderKeys: Set<String> = emptySet(),
     onToggleReminder: (Channel, Programme) -> Unit = { _, _ -> },
@@ -140,6 +148,11 @@ fun PlayerScreen(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val view = LocalView.current
+    // PiP button only where the platform supports it (many TVs don't);
+    // previously it always rendered and always failed with a toast there.
+    val pipSupported = remember(context) {
+        context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
 
     val isPlaying = holder.isPlaying
     val isBuffering = holder.isBuffering
@@ -170,7 +183,6 @@ fun PlayerScreen(
         }
     }
     var isFullscreen by remember { mutableStateOf(false) }
-    var sleepMinutes by remember { mutableIntStateOf(0) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var audioOnly by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -182,18 +194,8 @@ fun PlayerScreen(
     }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showTracksDialog by remember { mutableStateOf(false) }
-    // 1s ticker for stream-info / behind-live readouts (only while controls
-    // are shown or playback is paused, so clean fullscreen stays cheap).
-    var streamTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(controlsVisible, isPlaying) {
-        if (controlsVisible || !isPlaying) {
-            while (true) {
-                delay(1_000)
-                streamTick++
-            }
-        }
-    }
-    val streamInfo = remember(channel.id, streamTick) { holder.streamInfo() }
+    // The 1s stream-info ticker lives in the PlaybackReadouts leaf composable
+    // so only the readout recomposes every second, not this whole screen.
     val (nowProgramme, nextProgramme) = remember(channel.id, epgProgrammes, tickMs) {
         Epg.nowAndNext(epgProgrammes, tickMs)
     }
@@ -207,14 +209,18 @@ fun PlayerScreen(
         delay(2_500)
         showChannelOsd = false
     }
-    // Sleep timer: pause everything and leave the player when it fires.
-    LaunchedEffect(sleepMinutes) {
-        if (sleepMinutes > 0) {
-            delay(sleepMinutes * 60_000L)
-            holder.stop()
-            onBack()
+    // Surface terminal recording failures (storage full etc.) as soon as the
+    // recorder reports them — never claim success for a dead recording.
+    val recordingError = Recorder.recordingError
+    LaunchedEffect(recordingError) {
+        if (recordingError != null) {
+            Toast.makeText(context, recordingError, Toast.LENGTH_LONG).show()
         }
     }
+
+    // Sleep timer: the deadline effect lives in MainActivity (keyed on the
+    // hoisted sleepMinutes/onSleepChange) so it still fires after leaving
+    // this screen, and clears the mini-player state when it does.
     LaunchedEffect(audioOnly) {
         if (audioOnly) holder.clearVideoSurface()
     }
@@ -294,8 +300,15 @@ fun PlayerScreen(
     // Auto-hide controls 4 seconds after they appear in fullscreen (3.5s
     // in the small player). Every remote press while they are shown resets
     // the timer (controlsTick), so browsing the EPG panel keeps them up.
-    LaunchedEffect(controlsVisible, isPlaying, error, isFullscreen, controlsTick) {
-        if (controlsVisible && isPlaying && error == null) {
+    LaunchedEffect(
+        controlsVisible, isPlaying, error, isFullscreen, controlsTick,
+        showQualityDialog, showTracksDialog, showSleepDialog,
+    ) {
+        // Never auto-hide while a dialog is open (controls would vanish
+        // behind it); closing a dialog restarts the timer via these keys.
+        if (controlsVisible && isPlaying && error == null &&
+            !showQualityDialog && !showTracksDialog && !showSleepDialog
+        ) {
             delay(if (isFullscreen) 4_000 else 3_500)
             controlsVisible = false
         }
@@ -309,11 +322,30 @@ fun PlayerScreen(
 
 
     val indexInQueue = remember(queue, channel) { queue.indexOfFirst { it.id == channel.id } }
+    // Keep the NOW row visible in the small-player queue when opening/zapping
+    // to a channel deep in the list (previously the list stayed at the top).
+    val queueListState = rememberLazyListState()
+    LaunchedEffect(indexInQueue) {
+        if (indexInQueue >= 0) queueListState.animateScrollToItem(indexInQueue)
+    }
     fun zap(delta: Int) {
         if (queue.isEmpty()) return
         val from = if (indexInQueue < 0) 0 else indexInQueue
         val next = queue[(from + delta).mod(queue.size)]
-        if (next.id != channel.id) onChannelChange(next)
+        if (next.id != channel.id) {
+            // Recording follows the channel being watched: zapping stops it
+            // (the holder also stops it for programmatic plays/preview focus,
+            // this toast makes the player-initiated stop visible).
+            if (Recorder.isRecording) {
+                Recorder.stop()
+                Toast.makeText(
+                    context,
+                    "Recording saved: ${Recorder.currentFile?.name ?: ""}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            onChannelChange(next)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -349,10 +381,12 @@ fun PlayerScreen(
                             if (numberBuffer.length < 3) numberBuffer += digit
                             true
                         } else if (event.key == androidx.compose.ui.input.key.Key.ChannelUp) {
-                            // Remote CH± keys zap anywhere (even with controls up).
-                            zap(-1); true
-                        } else if (event.key == androidx.compose.ui.input.key.Key.ChannelDown) {
+                            // Remote CH+ = next channel (+1, like SkipNext /
+                            // DirectionDown below), CH- = previous. (These were
+                            // inverted: CH+ went to the previous channel.)
                             zap(1); true
+                        } else if (event.key == androidx.compose.ui.input.key.Key.ChannelDown) {
+                            zap(-1); true
                         } else if (!controlsVisible) {
                             when (event.key) {
                                 androidx.compose.ui.input.key.Key.DirectionDown -> {
@@ -391,19 +425,44 @@ fun PlayerScreen(
                     }
                 }
             } else {
+                // Fullscreen video always fills the whole panel (any TV size
+                // or phone screen): the chosen mode crops ("fill", default),
+                // letterboxes ("fit") or stretches ("stretch") — the view
+                // itself is fillMaxSize, so resizeMode decides bars vs fill.
+                // The small (non-fullscreen) player always fits the frame.
+                val aspectResizeMode = if (!isFullscreen) {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } else when (holder.videoAspectMode) {
+                    "fit" -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
-                            this.player = holder.player
                             useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            resizeMode = aspectResizeMode
+                            // Keep the previous channel's last frame during a
+                            // zap until the new stream's first frame arrives,
+                            // instead of cutting to black (perceived as a
+                            // long freeze). Buffering spinner still shows above.
+                            setKeepContentOnPlayerReset(true)
                             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        }
+                        }.also { holder.bindPlayerView(it) }
                     },
                     // Re-bind on every recomposition: factory only runs once, so a
                     // channel zap (new ExoPlayer) must be attached here or the view
-                    // keeps showing the previous channel's player.
-                    update = { view -> view.player = holder.player },
+                    // keeps showing the previous channel's player. Binding goes
+                    // through holder.bindPlayerView (Media3 switchTargetView) so
+                    // the shared player transfers preview <-> fullscreen safely
+                    // regardless of Compose disposal order (see holder). Resize
+                    // mode is also re-applied here so entering fullscreen /
+                    // cycling the video-size button takes effect immediately.
+                    update = { view ->
+                        holder.bindPlayerView(view)
+                        view.resizeMode = aspectResizeMode
+                    },
+                    onRelease = { holder.unbindPlayerView(it) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -430,7 +489,11 @@ fun PlayerScreen(
 
             if (controlsVisible) {
                 Row(
+                    // statusBarsPadding: keep the top controls clear of the
+                    // status bar / camera cutout on phones (edge-to-edge);
+                    // zero-height in fullscreen where the bars are hidden.
                     modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -472,16 +535,18 @@ fun PlayerScreen(
                             tint = if (isFavorite) Accent else Color.White,
                         )
                     }
-                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
-                        try {
-                            activity?.enterPictureInPictureMode(
-                                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
-                            )
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "PiP unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+                    if (pipSupported) {
+                        CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
+                            try {
+                                activity?.enterPictureInPictureMode(
+                                    PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
+                                )
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "PiP unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
                         }
-                    }) {
-                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
                     }
                     CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { setFullscreen(!isFullscreen) }) {
                         Icon(
@@ -490,8 +555,27 @@ fun PlayerScreen(
                             tint = Color.White,
                         )
                     }
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
+                        // Cycle Fill (crop-to-fill) -> Fit -> Stretch, persisted.
+                        // Tapping it in the small player also goes fullscreen so
+                        // the new video size is visible immediately.
+                        val mode = holder.cycleVideoAspectMode()
+                        if (!isFullscreen) setFullscreen(true)
+                        Toast.makeText(context, "Video size: ${videoAspectLabel(mode)}", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(
+                            Icons.Filled.AspectRatio,
+                            contentDescription = "Video size (${videoAspectLabel(holder.videoAspectMode)})",
+                            tint = if (holder.videoAspectMode == "fit") Color.White else Accent,
+                        )
+                    }
                 }
 
+                // Behind-live tint for the back-to-live button below: sampled
+                // when controls appear (the 1s ticker lives in PlaybackReadouts).
+                val behindLiveSecNow = remember(channel.id, controlsVisible) {
+                    holder.streamInfo().behindLiveSec
+                }
                 Row(
                     // Horizontally scrollable so every button stays reachable
                     // on narrow screens (phones in portrait/landscape);
@@ -551,7 +635,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { holder.seekBy(-30_000) }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { holder.seekBy(-30_000) }) {
                         Icon(
                             Icons.Filled.FastRewind,
                             contentDescription = "Back 30 seconds",
@@ -559,15 +643,15 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { holder.seekToLive() }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { holder.seekToLive() }) {
                         Icon(
                             Icons.Filled.LiveTv,
                             contentDescription = "Back to live",
-                            tint = if (streamInfo.behindLiveSec > 5) Accent else Color.White.copy(alpha = 0.6f),
+                            tint = if (behindLiveSecNow > 5) Accent else Color.White.copy(alpha = 0.6f),
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { showQualityDialog = true }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { showQualityDialog = true }) {
                         Icon(
                             Icons.Filled.HighQuality,
                             contentDescription = "Quality",
@@ -575,7 +659,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = { showTracksDialog = true }) {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = { showTracksDialog = true }) {
                         Icon(
                             Icons.Filled.Audiotrack,
                             contentDescription = "Audio and subtitle tracks",
@@ -583,7 +667,7 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    CircleIconButton(size = 44.dp, onFocusGained = { controlsTick++ }, onClick = {
+                    CircleIconButton(onFocusGained = { controlsTick++ }, onClick = {
                         if (Recorder.isRecording) {
                             Recorder.stop()
                             Toast.makeText(
@@ -593,7 +677,12 @@ fun PlayerScreen(
                             ).show()
                         } else {
                             Recorder.start(context, channel)
-                            Toast.makeText(context, "Recording ${channel.name}...", Toast.LENGTH_SHORT).show()
+                            // Synchronous start failures surface immediately;
+                            // async ones arrive via the recordingError effect.
+                            val err = Recorder.recordingError
+                            if (err == null) {
+                                Toast.makeText(context, "Recording ${channel.name}...", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }) {
                         Icon(
@@ -821,48 +910,17 @@ fun PlayerScreen(
                 }
             }
 
-            // Stream-info readout (above the bottom controls, right-aligned).
-            if (controlsVisible && streamInfo.resolution.isNotBlank()) {
-                Column(
-                    Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.5f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.End,
-                ) {
-                    Text(
-                        "${streamInfo.resolution} · ${streamInfo.fps}fps · ${streamInfo.bitrateKbps} kbps · buf ${streamInfo.bufferedSec}s",
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                    if (streamInfo.behindLiveSec > 5) {
-                        Text(
-                            "${streamInfo.behindLiveSec}s behind live",
-                            color = Accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            // Paused (timeshift) indicator.
-            if (!isPlaying && !isBuffering && error == null && !audioOnly) {
-                Box(
-                    Modifier.align(Alignment.Center)
-                        .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    Text(
-                        "Paused" + if (streamInfo.behindLiveSec > 0) " · ${streamInfo.behindLiveSec}s behind live" else "",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
+            // Stream-info readout + paused indicator. Leaf owns the 1s ticker
+            // so the whole player screen doesn't recompose every second.
+            PlaybackReadouts(
+                holder = holder,
+                channelId = channel.id,
+                controlsVisible = controlsVisible,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                error = error,
+                audioOnly = audioOnly,
+            )
 
             if (numberBuffer.isNotEmpty()) {
                 Box(
@@ -996,7 +1054,10 @@ fun PlayerScreen(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+                LazyColumn(
+                    state = queueListState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                ) {
                     items(queue, key = { it.id }) { item ->
                         val isCurrent = item.id == channel.id
                         Row(
@@ -1066,8 +1127,8 @@ fun PlayerScreen(
     }
 
     if (showTracksDialog) {
-        val audioTracks = remember(showTracksDialog, streamTick) { holder.trackOptions(C.TRACK_TYPE_AUDIO) }
-        val textTracks = remember(showTracksDialog, streamTick) { holder.trackOptions(C.TRACK_TYPE_TEXT) }
+        val audioTracks = remember(showTracksDialog) { holder.trackOptions(C.TRACK_TYPE_AUDIO) }
+        val textTracks = remember(showTracksDialog) { holder.trackOptions(C.TRACK_TYPE_TEXT) }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showTracksDialog = false },
             title = { Text("Audio / subtitle tracks") },
@@ -1168,7 +1229,7 @@ fun PlayerScreen(
                     listOf(0 to "Off", 15 to "15 minutes", 30 to "30 minutes", 60 to "1 hour", 90 to "90 minutes")
                         .forEach { (mins, label) ->
                             TextButton(onClick = {
-                                sleepMinutes = mins
+                                onSleepChange(mins)
                                 showSleepDialog = false
                             }) {
                                 Text(
@@ -1184,6 +1245,77 @@ fun PlayerScreen(
                 TextButton(onClick = { showSleepDialog = false }) { Text("Close") }
             },
         )
+    }
+}
+
+/**
+ * Stream-info readout + paused pill. Owns the 1-second ticker internally so
+ * only this leaf recomposes per second — previously the tick state was read
+ * at the PlayerScreen root, recomposing the entire ~1200-line screen (incl.
+ * queue/EPG) every second while paused or controls were visible.
+ */
+@Composable
+private fun BoxScope.PlaybackReadouts(
+    holder: LivePlayerHolder,
+    channelId: String,
+    controlsVisible: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    error: String?,
+    audioOnly: Boolean,
+) {
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(controlsVisible, isPlaying) {
+        if (controlsVisible || !isPlaying) {
+            while (true) {
+                delay(1_000)
+                tick++
+            }
+        }
+    }
+    val info = remember(channelId, tick) { holder.streamInfo() }
+
+    // Stream-info readout (above the bottom controls, right-aligned).
+    if (controlsVisible && info.resolution.isNotBlank()) {
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.5f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            Text(
+                "${info.resolution} · ${info.fps}fps · ${info.bitrateKbps} kbps · buf ${info.bufferedSec}s",
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+            if (info.behindLiveSec > 5) {
+                Text(
+                    "${info.behindLiveSec}s behind live",
+                    color = Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+
+    // Paused (timeshift) indicator.
+    if (!isPlaying && !isBuffering && error == null && !audioOnly) {
+        Box(
+            Modifier.align(Alignment.Center)
+                .liquidGlass(RoundedCornerShape(999.dp), elevated = true)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            Text(
+                "Paused" + if (info.behindLiveSec > 0) " · ${info.behindLiveSec}s behind live" else "",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 

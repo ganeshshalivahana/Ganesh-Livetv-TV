@@ -17,8 +17,15 @@ import java.net.URL
 /** Caps concurrent logo fetches/decodes so slow devices don't jank on scroll. */
 private val logoSemaphore = Semaphore(4)
 
-/** In-process logo cache (192 entries, size counted in KiB). Logos are small PNG/JPGs. */
-private val logoCache = object : LruCache<String, Bitmap>(192) {
+/**
+ * In-process logo cache budget, in KiB (the unit [LruCache.sizeOf] reports).
+ * 8 MiB holds ~30 typical decoded logos; the previous value of 192 meant
+ * 192 KiB TOTAL — smaller than a single decoded logo, so almost nothing
+ * stayed cached and lists refetched/redecoded logos on every bind.
+ */
+internal const val LOGO_CACHE_MAX_KIB = 8 * 1024
+
+private val logoCache = object : LruCache<String, Bitmap>(LOGO_CACHE_MAX_KIB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
 
@@ -60,14 +67,23 @@ private fun loadLogo(urlStr: String): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        // Sample by the LONG edge only: the previous both-dimensions loop kept
+        // sample=1 for extreme panoramas/tall strips (e.g. 20000x200), which
+        // compress under the 2 MB cap but decode to tens of MB -> OOM.
+        // Target 360px: logos render at <=96dp tiles (~200px max on TV/phone),
+        // so 360px keeps ~2x headroom while quartering decode/upload cost
+        // versus 720px on weak TV hardware during scrolling.
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 360 && bounds.outHeight / (sample * 2) >= 180) {
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / sample > 360) {
             sample *= 2
         }
         BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample },
         )
+    } catch (_: OutOfMemoryError) {
+        null
     } catch (_: Exception) {
         null
     }

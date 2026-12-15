@@ -8,7 +8,7 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,19 +20,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,12 +53,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -90,9 +98,15 @@ fun MultiViewScreen(
     val tileFocusRequesters = remember { List(4) { FocusRequester() } }
     var focusDone by remember { mutableStateOf(false) }
 
+    // Snapshot list: loadTile replaces a tile's player when its channel
+    // changes (per-channel HTTP headers live at the data-source level, so a
+    // header-less reused player 403s on referrer/UA-protected channels).
     val players = remember {
-        List(4) { buildMiniPlayer(context) }
+        mutableStateListOf<ExoPlayer>().apply {
+            repeat(4) { i -> add(buildMiniPlayer(context, startChannels.getOrNull(i))) }
+        }
     }
+    val tileErrors = remember { mutableStateListOf<String?>(null, null, null, null) }
     DisposableEffect(players) {
         onDispose { players.forEach { runCatching { it.release() } } }
     }
@@ -115,20 +129,23 @@ fun MultiViewScreen(
 
     fun loadTile(k: Int, chIdx: Int) {
         val ch = channels.getOrNull(chIdx) ?: return
-        val p = players[k]
-        p.setMediaItem(androidx.media3.common.MediaItem.fromUri(ch.url))
-        p.volume = if (soundTile == k) 1f else 0f
-        p.prepare()
-        p.playWhenReady = true
+        val fresh = buildMiniPlayer(context, ch) { msg -> tileErrors[k] = msg }
+        fresh.setMediaItem(androidx.media3.common.MediaItem.fromUri(ch.url))
+        fresh.volume = if (soundTile == k) 1f else 0f
+        fresh.prepare()
+        fresh.playWhenReady = true
+        tileErrors[k] = null
+        val old = players[k]
+        players[k] = fresh
+        if (old !== fresh) runCatching { old.release() }
     }
 
     LaunchedEffect(channels) {
         tileChannelIdx.forEachIndexed { k, idx -> if (channels.isNotEmpty()) loadTile(k, idx.coerceIn(0, channels.lastIndex)) }
     }
 
-    fun cycleTile(dir: Int) {
+    fun cycleTile(k: Int, dir: Int) {
         if (channels.isEmpty()) return
-        val k = focusedTile
         val cur = tileChannelIdx.getOrNull(k) ?: 0
         val next = (cur + dir).mod(channels.size)
         tileChannelIdx = tileChannelIdx.toMutableList().apply { this[k] = next }
@@ -165,8 +182,9 @@ fun MultiViewScreen(
                     // tiles; CH+/- zaps the focused tile's channel instead.
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
-                            Key.ChannelUp -> { cycleTile(-1); true }
-                            Key.ChannelDown -> { cycleTile(1); true }
+                            // CH+ = next channel, CH- = previous (were inverted).
+                            Key.ChannelUp -> { cycleTile(focusedTile, 1); true }
+                            Key.ChannelDown -> { cycleTile(focusedTile, -1); true }
                             else -> false
                         }
                     } else {
@@ -183,10 +201,15 @@ fun MultiViewScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Multi-view", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(
-                        "Arrows move between tiles · CH+ / CH- changes channel · OK toggles sound",
+                        if (LocalConfiguration.current.screenWidthDp < 600) {
+                            "CH± changes channel · tap = sound · long-press = open"
+                        } else {
+                            "Arrows move between tiles · CH+ / CH- changes channel · OK toggles sound · long-press opens"
+                        },
                         color = TextMuted,
                         fontSize = 13.sp,
-                        maxLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 GlassCircleButton(onClick = {
@@ -225,8 +248,14 @@ fun MultiViewScreen(
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(Color.Black)
                                     .focusRequester(tileFocusRequesters[k])
-                                    // clickable() is the focusable node; no extra .focusable() (swallows Centre).
-                                    .clickable { toggleSound() },
+                                    // combinedClickable is the focusable node; no
+                                    // extra .focusable() (swallows Centre). Tap =
+                                    // sound, long-press = open this tile (the
+                                    // touch workflow the KDoc always promised).
+                                    .combinedClickable(
+                                        onClick = { focusedTile = k; toggleSound() },
+                                        onLongClick = { focusedTile = k; ch?.let(onPlay) },
+                                    ),
                             ) {
                                 if (ch != null) {
                                     AndroidView(
@@ -261,6 +290,52 @@ fun MultiViewScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    // Dead-tile state instead of silent black:
+                                    // per-tile error from the player listener.
+                                    tileErrors.getOrNull(k)?.let { err ->
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    err,
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    ch.name,
+                                                    color = Color.White.copy(alpha = 0.7f),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // Touch channel cycling (remote uses CH±):
+                                    // prev/next for THIS tile, 48dp targets.
+                                    Row(
+                                        Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        IconButton(
+                                            onClick = { focusedTile = k; cycleTile(k, -1) },
+                                            modifier = Modifier.size(48.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.6f)),
+                                        ) {
+                                            Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous channel", tint = Color.White)
+                                        }
+                                        IconButton(
+                                            onClick = { focusedTile = k; cycleTile(k, 1) },
+                                            modifier = Modifier.size(48.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.6f)),
+                                        ) {
+                                            Icon(Icons.Filled.ChevronRight, contentDescription = "Next channel", tint = Color.White)
+                                        }
+                                    }
 
                                 } else {
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -276,9 +351,22 @@ fun MultiViewScreen(
     }
 }
 
-private fun buildMiniPlayer(context: Context): ExoPlayer {
+private fun buildMiniPlayer(
+    context: Context,
+    channel: Channel?,
+    onError: ((String?) -> Unit)? = null,
+): ExoPlayer {
+    // Per-channel headers: many imported-playlist streams require the
+    // entry's Referer/UA and 403 without them (the main holder already did
+    // this; multi-view silently stayed black before).
+    val headers = mutableMapOf<String, String>()
+    channel?.referrer?.let { headers["Referer"] = it }
     val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        .setUserAgent(
+            channel?.userAgent
+                ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+        )
+        .setDefaultRequestProperties(headers)
         .setConnectTimeoutMs(12_000)
         .setReadTimeoutMs(12_000)
         .setAllowCrossProtocolRedirects(true)
@@ -293,5 +381,18 @@ private fun buildMiniPlayer(context: Context): ExoPlayer {
             },
         )
         .build()
-        .apply { volume = 0f }
+        .apply {
+            volume = 0f
+            if (onError != null) {
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        onError("Couldn't load this channel")
+                    }
+
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_READY) onError(null)
+                    }
+                })
+            }
+        }
 }

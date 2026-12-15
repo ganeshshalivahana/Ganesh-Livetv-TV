@@ -12,6 +12,55 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
+/**
+ * XMLTV timestamp parse: strict (no lenient rollover of out-of-range fields,
+ * which previously produced wrong programme times), with fallbacks for
+ * offset-less timestamps (interpreted in the default timezone). 0 = invalid.
+ */
+internal fun parseXmltvDate(s: String?): Long {
+    if (s.isNullOrBlank()) return 0L
+    val t = s.trim()
+    val formats = listOf(
+        "yyyyMMddHHmmss Z", "yyyyMMddHHmm Z", "yyyyMMddHHmmss", "yyyyMMddHHmm",
+    )
+    for (pattern in formats) {
+        val fmt = java.text.SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+        try {
+            fmt.parse(t)?.let { return it.time }
+        } catch (_: Exception) {
+            // try next pattern
+        }
+    }
+    return 0L
+}
+
+/** InputStream that aborts once more than [maxBytes] bytes have been read. */
+private class CountingInputStream(
+    input: java.io.InputStream,
+    private val maxBytes: Long,
+) : java.io.FilterInputStream(input) {
+    private var total = 0L
+
+    private fun count(n: Int) {
+        if (n > 0) {
+            total += n
+            if (total > maxBytes) throw java.io.IOException("EPG stream exceeds $maxBytes bytes")
+        }
+    }
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0) count(1)
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(b, off, len)
+        count(n)
+        return n
+    }
+}
+
 /** One programme entry from an XMLTV guide. */
 data class Programme(
     val title: String,
@@ -37,6 +86,12 @@ object Epg {
     private val MAX_AGE_MS = TimeUnit.HOURS.toMillis(20)
     private const val CACHE_FILE = "epg_cache.tsv"
     private const val MAX_TSV_BYTES = 4 * 1024 * 1024
+    // Decompressed-size and wall-clock budgets for guide downloads: a
+    // compromised/redirected source serving a gzip bomb or a slow-drip
+    // stream must not OOM/hang a weak TV box (readTimeout is per-read only).
+    private const val MAX_DECOMPRESSED_BYTES = 256L * 1024 * 1024
+    private const val MAX_PARSE_MS = 180_000L
+    private const val MAX_DISPLAY_NAMES = 20_000
 
     /** Known spelling variants between our playlist ids and guide ids. */
     private val ALIASES: Map<String, String> = mapOf(
@@ -52,24 +107,27 @@ object Epg {
         val cacheFile = File(context.filesDir, CACHE_FILE)
         val cached = readCache(cacheFile)
         val cachedAt = cached?.first ?: 0L
-        val channelIds = channels.mapTo(HashSet()) { it.id }
+        // Freshness is tied to the exact channel set the cache was built for:
+        // any-overlap freshness served a stale guide (missing the new
+        // playlist's channels) for up to MAX_AGE_MS after a playlist switch.
+        val channelTag = channels.map { it.id }.toSortedSet().joinToString(",").hashCode().toString()
         val fresh = cached != null &&
             System.currentTimeMillis() - cachedAt < MAX_AGE_MS &&
-            cached.second.keys.any { it in channelIds }
-        if (fresh) return cached!!.second
+            cached.second == channelTag
+        if (fresh) return cached!!.third
 
         for (url in SOURCES) {
             try {
                 val parsed = downloadAndParse(url, channels) ?: continue
                 if (parsed.values.any { it.isNotEmpty() }) {
-                    writeCache(cacheFile, parsed)
+                    writeCache(cacheFile, parsed, channelTag)
                     return parsed
                 }
             } catch (_: Exception) {
                 // try next source
             }
         }
-        return cached?.second ?: emptyMap()
+        return cached?.third ?: emptyMap()
     }
 
     /** Locale time like "7:30 PM" for programme boundary labels. */
@@ -79,7 +137,7 @@ object Epg {
     /** Instant cached programmes (any age), empty if no cache yet. */
     fun loadCached(context: Context): Map<String, List<Programme>> {
         val cached = readCache(File(context.filesDir, CACHE_FILE)) ?: return emptyMap()
-        return cached.second
+        return cached.third
     }
 
     /** (now, next) programme pair at [nowMs], either may be null. */
@@ -121,7 +179,7 @@ object Epg {
         } else {
             raw
         }
-        return input.use { parseXmltv(it, channels) }
+        return CountingInputStream(input, MAX_DECOMPRESSED_BYTES).use { parseXmltv(it, channels) }
     }
 
     /**
@@ -150,16 +208,8 @@ object Epg {
         val displayNames = HashMap<String, String>() // guide id -> display name
         val guideToOurs = HashMap<String, String>()  // guide id -> our Channel.id
         val result = HashMap<String, MutableList<Programme>>()
-        val dateFmt = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US)
-
-        fun parseDate(s: String?): Long {
-            if (s.isNullOrBlank()) return 0L
-            return try {
-                dateFmt.parse(s.trim())?.time ?: 0L
-            } catch (_: Exception) {
-                0L
-            }
-        }
+        val parseDeadlineMs = System.currentTimeMillis() + MAX_PARSE_MS
+        var eventCount = 0L
 
         val parser: XmlPullParser = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = false
@@ -184,13 +234,17 @@ object Epg {
                         "display-name" -> {
                             if (inChannel && currentChannelId != null) {
                                 val name = parser.nextText()
-                                displayNames[currentChannelId!!] = name
+                                // Bound retention: names of unmatched guide
+                                // channels are only needed for name matching.
+                                if (displayNames.size < MAX_DISPLAY_NAMES) {
+                                    displayNames[currentChannelId!!] = name
+                                }
                             }
                         }
                         "programme" -> {
                             progChannel = parser.getAttributeValue(null, "channel")
-                            progStart = parseDate(parser.getAttributeValue(null, "start"))
-                            progEnd = parseDate(parser.getAttributeValue(null, "stop"))
+                            progStart = parseXmltvDate(parser.getAttributeValue(null, "start"))
+                            progEnd = parseXmltvDate(parser.getAttributeValue(null, "stop"))
                             progTitle = null
                         }
                         "title" -> {
@@ -222,6 +276,10 @@ object Epg {
                         }
                     }
                 }
+            }
+            eventCount++
+            if (eventCount % 4096L == 0L && System.currentTimeMillis() > parseDeadlineMs) {
+                throw java.io.IOException("EPG parse exceeded time budget")
             }
             event = parser.next()
         }
@@ -266,12 +324,15 @@ object Epg {
 
     // ---- cache ------------------------------------------------------------
 
-    private fun readCache(file: File): Pair<Long, Map<String, List<Programme>>>? {
+    /** (fetchedAt, channel-set tag or null for legacy caches, programmes). */
+    private fun readCache(file: File): Triple<Long, String?, Map<String, List<Programme>>>? {
         return try {
             if (!file.isFile || file.length() > MAX_TSV_BYTES) return null
             val lines = file.readLines(Charsets.UTF_8)
             if (lines.isEmpty()) return null
-            val fetchedAt = lines[0].removePrefix("#").toLongOrNull() ?: return null
+            val header = lines[0].removePrefix("#").split("|")
+            val fetchedAt = header[0].toLongOrNull() ?: return null
+            val channelTag = header.getOrNull(1)
             val map = HashMap<String, MutableList<Programme>>()
             for (line in lines.drop(1)) {
                 val parts = line.split('\t')
@@ -281,16 +342,16 @@ object Epg {
                 map.getOrPut(parts[0]) { mutableListOf() }
                     .add(Programme(parts[3], start, end))
             }
-            fetchedAt to map.mapValues { it.value.sortedBy { p -> p.startMs } }
+            Triple(fetchedAt, channelTag, map.mapValues { it.value.sortedBy { p -> p.startMs } })
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun writeCache(file: File, data: Map<String, List<Programme>>) {
+    private fun writeCache(file: File, data: Map<String, List<Programme>>, channelTag: String) {
         try {
             val sb = StringBuilder()
-            sb.append('#').append(System.currentTimeMillis()).append('\n')
+            sb.append('#').append(System.currentTimeMillis()).append('|').append(channelTag).append('\n')
             for ((id, programmes) in data) {
                 for (p in programmes) {
                     val title = p.title.replace('\t', ' ').replace('\n', ' ').trim()
@@ -300,7 +361,14 @@ object Epg {
                         .append(title).append('\n')
                 }
             }
-            file.writeText(sb.toString(), Charsets.UTF_8)
+            // Temp-file + rename: a kill mid-write must not leave a truncated
+            // cache that reads back as valid-but-partial for up to 20 h.
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(sb.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(sb.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
         } catch (_: Exception) {
             // Cache is best-effort; in-memory result is used regardless.
         }
