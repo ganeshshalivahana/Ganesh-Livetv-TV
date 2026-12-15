@@ -92,6 +92,27 @@ private val STREAM_FALLBACKS: Map<String, List<String>> = mapOf(
 )
 
 /**
+ * DefaultLoadControl durations (minBuffer, maxBuffer, bufferForPlayback,
+ * bufferForPlaybackAfterRebuffer) per profile. Media3 validates
+ * minBuffer >= both playback thresholds: a slow-live profile with
+ * afterRebuffer > minBuffer crashed the app on TV startup (2026-12-15).
+ * Kept as constants so unit tests can pin the invariant.
+ */
+internal val FAST_BUFFER_DURATIONS_MS = intArrayOf(3_000, 12_000, 600, 1_200)
+internal val STABLE_BUFFER_DURATIONS_MS = intArrayOf(8_000, 45_000, 2_000, 5_000)
+internal val SLOW_LIVE_BUFFER_DURATIONS_MS = intArrayOf(10_000, 120_000, 3_000, 7_000)
+
+/**
+ * Byte ceilings paired with the duration profiles: with time-over-size
+ * prioritized the duration binds first at nominal bitrates, but a
+ * high-bitrate variant would otherwise buffer 100+ MB on the 2 GB TV box.
+ * Sized so each profile's nominal bitrate still reaches its duration cap.
+ */
+internal const val FAST_TARGET_BUFFER_BYTES = 8 * 1024 * 1024
+internal const val STABLE_TARGET_BUFFER_BYTES = 24 * 1024 * 1024
+internal const val SLOW_LIVE_TARGET_BUFFER_BYTES = 48 * 1024 * 1024
+
+/**
  * HD-enhance chain. TV boxes get contrast/brightness only (Lanczos resample
  * is too heavy for weak TV GPUs); phones get Lanczos upscale + contrast.
  * Contrast 1.15 intentionally exceeds the annotated 0..1 range for a
@@ -103,8 +124,10 @@ fun enhanceEffects(isTv: Boolean = false): List<Effect> =
     if (isTv) {
         listOf(Contrast(1.15f), Brightness(0.02f))
     } else {
+        // Capped at 1080p target (was 2560x1440): the phone panel/compositor
+        // downscales anyway, and 1440p Lanczos cost ~1.8x the pixels/frame.
         listOf(
-            LanczosResample.scaleToFit(2560, 1440),
+            LanczosResample.scaleToFit(1920, 1080),
             Contrast(1.15f),
             Brightness(0.02f),
         )
@@ -156,7 +179,8 @@ class LivePlayerHolder(
     private var repairUrls: List<String> = emptyList()
     private var repairTried = false
     private var repairIndexCache: String? = null
-    private val repairScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val repairJob = SupervisorJob()
+    private val repairScope = CoroutineScope(repairJob + Dispatchers.Main)
 
     /** Bumped on every new playback attempt; stale async repair results check it. */
     private var playbackGeneration = 0
@@ -318,6 +342,9 @@ class LivePlayerHolder(
     fun applyPerfMode() {
         val ch = channel ?: return
         if (player == null) return
+        // No-op when the applied profile already matches (mode unchanged):
+        // a rebuild discards decoder, allocator and bandwidth estimates.
+        if (appliedLoadKey == loadControlKey(ch)) return
         startPlayer(ch, urlAt(ch, altIndex), store.enhanceEnabled())
     }
 
@@ -373,12 +400,25 @@ class LivePlayerHolder(
         }
     }
 
-    /** Back to automatic track selection (rebuilds with default parameters). */
+    /**
+     * Back to automatic track selection. Clears overrides in place (same
+     * selective pattern as the zap path in [play]); previously this rebuilt
+     * the whole player — new selector, codecs and bandwidth meter — just
+     * to drop a manual pick.
+     */
     fun resetTracks() {
-        val ch = channel ?: return
-        if (player == null) return
+        if (chosenTracks.isEmpty()) return
         chosenTracks.clear()
-        startPlayer(ch, urlAt(ch, altIndex), store.enhanceEnabled())
+        val ts = trackSelector ?: return
+        runCatching {
+            ts.setParameters(
+                ts.buildUponParameters()
+                    .clearSelectionOverrides(C.TRACK_TYPE_AUDIO)
+                    .clearSelectionOverrides(C.TRACK_TYPE_VIDEO)
+                    .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
+                    .build(),
+            )
+        }
     }
 
     // ---- timeshift (pause live / rewind / back-to-live) ------------------------
@@ -453,7 +493,14 @@ class LivePlayerHolder(
         Recorder.stop()
         playbackGeneration++
         repairScope.coroutineContext.cancelChildren()
+        repairJob.cancel()
         repairIndexCache = null
+        // Release the static bridge refs so holder/store/index cache are not
+        // retained after the Activity is destroyed.
+        if (PlaybackBridge.holder === this) {
+            PlaybackBridge.holder = null
+            PlaybackBridge.store = null
+        }
         boundPlayerView = null
         chosenTracks.clear()
         player?.release()
@@ -471,12 +518,20 @@ class LivePlayerHolder(
 
     /**
      * Sun Gemini's only public feed (ridsys) delivers segments slower than
-     * its own ~2.8 Mbps bitrate and occasionally stalls one for 30s+, so it
-     * needs deep-buffer treatment: join ~75s behind the live edge with a
-     * 90s buffer cushion that absorbs server stalls instead of freezing.
-     * The "slow" load-control key forces a player rebuild (matching load
-     * control/timeouts) only when entering/leaving it; UA/Referer-only
-     * changes swap the media source factory on the existing player instead.
+     * its own ~2.7 Mbps bitrate: measured 2026-12-15 at ~1.1 Mbps average
+     * sequential delivery with individual 2s segments taking 9-14s, i.e.
+     * below realtime much of the time, especially in prime time. No other
+     * public mirror exists (iptv-org lists the same ridsys URL). So it needs
+     * deep-buffer treatment tuned to ride out burst/trickle cycles: join
+     * ~105s behind the live edge (the media playlist window is only ~180s)
+     * with a 120s buffer cushion so fast bursts are banked, while the
+     * resume threshold stays short (7s) so a freeze ends as soon as a
+     * little media lands instead of one long spinner. (A 15s resume
+     * threshold was tried on-device 2026-12-15 and produced 45s+ freezes
+     * at prime-time trickle rates.) The "slow" load-control
+     * key forces a player rebuild (matching load control/timeouts) only
+     * when entering/leaving it; UA/Referer-only changes swap the media
+     * source factory on the existing player instead.
      */
     private fun isSlowLiveChannel(ch: Channel): Boolean = ch.id == "SunGemini.in@SD"
 
@@ -537,11 +592,11 @@ class LivePlayerHolder(
                 .setUri(url)
                 .setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(75_000)
-                        .setMinOffsetMs(30_000)
-                        .setMaxOffsetMs(120_000)
-                        .setMinPlaybackSpeed(0.92f)
-                        .setMaxPlaybackSpeed(1.15f)
+                        .setTargetOffsetMs(105_000)
+                        .setMinOffsetMs(45_000)
+                        .setMaxOffsetMs(150_000)
+                        .setMinPlaybackSpeed(0.94f)
+                        .setMaxPlaybackSpeed(1.08f)
                         .build(),
                 )
                 .build()
@@ -655,24 +710,38 @@ class LivePlayerHolder(
             )
             .setLoadControl(
                 if (slowLive) {
-                    // Slow-server cushion (see isSlowLiveChannel): deep
-                    // buffer so multi-second segment stalls don't freeze.
+                    // Slow-server cushion (see isSlowLiveChannel): bank as
+                    // much as the ~180s playlist window allows, but start
+                    // after 3s and resume after a 7s bank so freezes end
+                    // quickly when the server trickles.
                     DefaultLoadControl.Builder()
                         .setPrioritizeTimeOverSizeThresholds(true)
-                        .setBufferDurationsMs(8_000, 90_000, 2_000, 6_000)
+                        .setBufferDurationsMs(
+                            SLOW_LIVE_BUFFER_DURATIONS_MS[0], SLOW_LIVE_BUFFER_DURATIONS_MS[1],
+                            SLOW_LIVE_BUFFER_DURATIONS_MS[2], SLOW_LIVE_BUFFER_DURATIONS_MS[3],
+                        )
+                        .setTargetBufferBytes(SLOW_LIVE_TARGET_BUFFER_BYTES)
                         .build()
                 } else if (store.perfMode() == "stable") {
                     // Stable preset: deep buffer, slower to start, fewer freezes.
                     DefaultLoadControl.Builder()
                         .setPrioritizeTimeOverSizeThresholds(true)
-                        .setBufferDurationsMs(8_000, 45_000, 2_000, 5_000)
+                        .setBufferDurationsMs(
+                            STABLE_BUFFER_DURATIONS_MS[0], STABLE_BUFFER_DURATIONS_MS[1],
+                            STABLE_BUFFER_DURATIONS_MS[2], STABLE_BUFFER_DURATIONS_MS[3],
+                        )
+                        .setTargetBufferBytes(STABLE_TARGET_BUFFER_BYTES)
                         .build()
                 } else {
                     // Fast first frame for live: tiny startup thresholds so
                     // zaps show picture as soon as the first segment lands.
                     DefaultLoadControl.Builder()
                         .setPrioritizeTimeOverSizeThresholds(true)
-                        .setBufferDurationsMs(3_000, 12_000, 600, 1_200)
+                        .setBufferDurationsMs(
+                            FAST_BUFFER_DURATIONS_MS[0], FAST_BUFFER_DURATIONS_MS[1],
+                            FAST_BUFFER_DURATIONS_MS[2], FAST_BUFFER_DURATIONS_MS[3],
+                        )
+                        .setTargetBufferBytes(FAST_TARGET_BUFFER_BYTES)
                         .build()
                 },
             )

@@ -60,12 +60,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -98,17 +101,30 @@ fun MultiViewScreen(
     val tileFocusRequesters = remember { List(4) { FocusRequester() } }
     var focusDone by remember { mutableStateOf(false) }
 
+    val tileErrors = remember { mutableStateListOf<String?>(null, null, null, null) }
     // Snapshot list: loadTile replaces a tile's player when its channel
     // changes (per-channel HTTP headers live at the data-source level, so a
     // header-less reused player 403s on referrer/UA-protected channels).
+    // Built once per tile WITH media prepared — previously four throwaway
+    // players were built here and four fresh ones in a LaunchedEffect.
     val players = remember {
-        mutableStateListOf<ExoPlayer>().apply {
-            repeat(4) { i -> add(buildMiniPlayer(context, startChannels.getOrNull(i))) }
+        mutableStateListOf<TilePlayer>().apply {
+            repeat(4) { i ->
+                val ch = startChannels.getOrNull(i)
+                val tp = buildMiniPlayer(context, ch, audioEnabled = false) { msg ->
+                    if (tileErrors[i] != msg) tileErrors[i] = msg
+                }
+                if (ch != null) {
+                    tp.player.setMediaItem(androidx.media3.common.MediaItem.fromUri(ch.url))
+                    tp.player.prepare()
+                    tp.player.playWhenReady = true
+                }
+                add(tp)
+            }
         }
     }
-    val tileErrors = remember { mutableStateListOf<String?>(null, null, null, null) }
     DisposableEffect(players) {
-        onDispose { players.forEach { runCatching { it.release() } } }
+        onDispose { players.forEach { runCatching { it.player.release() } } }
     }
     // Pause all four decoders when the app leaves the foreground so
     // multi-view cannot drain battery/bandwidth in the background.
@@ -117,9 +133,9 @@ fun MultiViewScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_STOP ->
-                    players.forEach { runCatching { it.pause() } }
+                    players.forEach { runCatching { it.player.pause() } }
                 androidx.lifecycle.Lifecycle.Event.ON_START ->
-                    players.forEach { runCatching { it.play() } }
+                    players.forEach { runCatching { it.player.play() } }
                 else -> {}
             }
         }
@@ -129,19 +145,36 @@ fun MultiViewScreen(
 
     fun loadTile(k: Int, chIdx: Int) {
         val ch = channels.getOrNull(chIdx) ?: return
-        val fresh = buildMiniPlayer(context, ch) { msg -> tileErrors[k] = msg }
-        fresh.setMediaItem(androidx.media3.common.MediaItem.fromUri(ch.url))
-        fresh.volume = if (soundTile == k) 1f else 0f
-        fresh.prepare()
-        fresh.playWhenReady = true
-        tileErrors[k] = null
+        val fresh = buildMiniPlayer(context, ch, audioEnabled = soundTile == k) { msg ->
+            if (tileErrors[k] != msg) tileErrors[k] = msg
+        }
+        // Release the old player BEFORE preparing the new one: preparing
+        // first briefly ran five decoders, which stalls/fails on TV SoCs
+        // with only 1-2 hardware decoders.
         val old = players[k]
         players[k] = fresh
-        if (old !== fresh) runCatching { old.release() }
+        if (old !== fresh) runCatching { old.player.release() }
+        fresh.player.setMediaItem(androidx.media3.common.MediaItem.fromUri(ch.url))
+        fresh.player.volume = if (soundTile == k) 1f else 0f
+        fresh.player.prepare()
+        fresh.player.playWhenReady = true
+        if (tileErrors[k] != null) tileErrors[k] = null
     }
 
-    LaunchedEffect(channels) {
-        tileChannelIdx.forEachIndexed { k, idx -> if (channels.isNotEmpty()) loadTile(k, idx.coerceIn(0, channels.lastIndex)) }
+    // Debounced tile zaps (300ms settle, same pattern as the home preview):
+    // rapid CH+ presses move the label immediately but rebuild once.
+    var loadedTileIdx by remember {
+        mutableStateOf(startChannels.map { ch -> channels.indexOfFirst { it.id == ch?.id } })
+    }
+    LaunchedEffect(tileChannelIdx) {
+        kotlinx.coroutines.delay(300)
+        tileChannelIdx.forEachIndexed { k, idx ->
+            if (idx != loadedTileIdx.getOrNull(k) && channels.isNotEmpty()) {
+                val coerced = idx.coerceIn(0, channels.lastIndex)
+                loadTile(k, coerced)
+                loadedTileIdx = loadedTileIdx.toMutableList().apply { this[k] = coerced }
+            }
+        }
     }
 
     fun cycleTile(k: Int, dir: Int) {
@@ -149,13 +182,22 @@ fun MultiViewScreen(
         val cur = tileChannelIdx.getOrNull(k) ?: 0
         val next = (cur + dir).mod(channels.size)
         tileChannelIdx = tileChannelIdx.toMutableList().apply { this[k] = next }
-        loadTile(k, next)
     }
 
     fun toggleSound() {
         val k = focusedTile
         soundTile = if (soundTile == k) -1 else k
-        players.forEachIndexed { i, p -> p.volume = if (i == soundTile) 1f else 0f }
+        players.forEachIndexed { i, tp ->
+            tp.player.volume = if (i == soundTile) 1f else 0f
+            // Muted tiles don't decode their audio track at all.
+            runCatching {
+                tp.selector.setParameters(
+                    tp.selector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, i != soundTile)
+                        .build(),
+                )
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -261,13 +303,13 @@ fun MultiViewScreen(
                                     AndroidView(
                                         factory = { ctx ->
                                             PlayerView(ctx).apply {
-                                                player = players[k]
+                                                player = players[k].player
                                                 useController = false
                                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                             }
                                         },
-                                        update = { view -> view.player = players[k] },
+                                        update = { view -> view.player = players[k].player },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                     Row(
@@ -351,11 +393,17 @@ fun MultiViewScreen(
     }
 }
 
+private class TilePlayer(val player: ExoPlayer, val selector: DefaultTrackSelector)
+
+/** Per-tile buffer ceiling: 4 tiles x 8 MiB worst case (was unbounded~50s each). */
+private const val TILE_TARGET_BUFFER_BYTES = 8 * 1024 * 1024
+
 private fun buildMiniPlayer(
     context: Context,
     channel: Channel?,
+    audioEnabled: Boolean,
     onError: ((String?) -> Unit)? = null,
-): ExoPlayer {
+): TilePlayer {
     // Per-channel headers: many imported-playlist streams require the
     // entry's Referer/UA and 403 without them (the main holder already did
     // this; multi-view silently stayed black before).
@@ -371,14 +419,34 @@ private fun buildMiniPlayer(
         .setReadTimeoutMs(12_000)
         .setAllowCrossProtocolRedirects(true)
     val dsFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
-    return ExoPlayer.Builder(context.applicationContext)
+    val selector = DefaultTrackSelector(context).apply {
+        setParameters(
+            buildUponParameters()
+                .setMaxVideoSize(854, 480)
+                // Muted tiles skip audio decoding entirely (3 of 4 tiles).
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audioEnabled)
+                .build(),
+        )
+    }
+    val player = ExoPlayer.Builder(context.applicationContext)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
-        .setTrackSelector(
-            DefaultTrackSelector(context).apply {
-                setParameters(
-                    buildUponParameters().setMaxVideoSize(854, 480).build(),
+        .setTrackSelector(selector)
+        // Explicit light load control: Media3 defaults (50s buffers, no byte
+        // ceiling) x4 tiles could reach 60-150 MB on the 2 GB TV box.
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBufferDurationsMs(
+                    FAST_BUFFER_DURATIONS_MS[0], FAST_BUFFER_DURATIONS_MS[1],
+                    FAST_BUFFER_DURATIONS_MS[2], FAST_BUFFER_DURATIONS_MS[3],
                 )
-            },
+                .setTargetBufferBytes(TILE_TARGET_BUFFER_BYTES)
+                .build(),
+        )
+        .setBandwidthMeter(
+            DefaultBandwidthMeter.Builder(context.applicationContext)
+                .setInitialBitrateEstimate(800_000)
+                .build(),
         )
         .build()
         .apply {
@@ -395,4 +463,5 @@ private fun buildMiniPlayer(
                 })
             }
         }
+    return TilePlayer(player, selector)
 }

@@ -88,4 +88,36 @@ class AuditRegressionTest {
         val (now6, _) = Epg.nowAndNext(progs, 2_000L)
         assertEquals("B", now6?.title)
     }
+
+    @Test
+    fun epgNowAndNextUnsortedMatchesSortedSemantics() {
+        // The O(n) single-pass implementation must match the old
+        // sort-then-scan behaviour for arbitrary input order, including
+        // overlaps (earliest start wins) and ties (list order wins).
+        val shuffled = listOf(
+            Programme("C", 5_000L, 6_000L),
+            Programme("B", 2_000L, 3_500L),
+            Programme("A", 1_000L, 2_000L),
+        )
+        val (n1, x1) = Epg.nowAndNext(shuffled, 2_500L)
+        assertEquals("B", n1?.title)
+        assertEquals("C", x1?.title)
+        val (n2, x2) = Epg.nowAndNext(shuffled, 700L)
+        assertNull(n2)
+        assertEquals("A", x2?.title)
+
+        val overlapping = listOf(
+            Programme("late-start", 2_000L, 4_000L),
+            Programme("early-start", 1_000L, 3_000L),
+        )
+        val (n3, _) = Epg.nowAndNext(overlapping, 2_500L)
+        assertEquals("early-start", n3?.title)
+
+        val ties = listOf(
+            Programme("first", 1_000L, 3_000L),
+            Programme("second", 1_000L, 3_000L),
+        )
+        val (n4, _) = Epg.nowAndNext(ties, 2_000L)
+        assertEquals("first", n4?.title)
+    }
 }

@@ -99,6 +99,25 @@ class Store(context: Context) {
         return next
     }
 
+    /**
+     * One batched prefs write for a play: recents + history + last channel.
+     * (Was three separate apply()s per zap, each re-serializing the whole
+     * prefs file on the writer thread.)
+     */
+    fun recordPlay(id: String, profile: String): List<String> {
+        val recents = (listOf(id) + recentsFor(profile).filter { it != id }).take(MAX_RECENTS)
+        val entry = "${System.currentTimeMillis()}|$id"
+        val history = (listOf(entry) +
+            prefs.getString(KEY_HISTORY, "").orEmpty().lines().filter { it.isNotBlank() })
+            .take(MAX_HISTORY)
+        prefs.edit()
+            .putString(recKey(profile), recents.joinToString("|"))
+            .putString(KEY_HISTORY, history.joinToString("\n"))
+            .putString(KEY_LAST_CHANNEL, id)
+            .apply()
+        return recents
+    }
+
     fun replaceFavorites(profile: String, ids: List<String>) {
         prefs.edit().putStringSet(favKey(profile), ids.toSet()).apply()
     }
@@ -332,16 +351,29 @@ class Store(context: Context) {
     fun healthyIds(): Set<String> = prefs.getStringSet(KEY_HEALTHY, emptySet()).orEmpty().toSet()
     fun brokenIds(): Set<String> = prefs.getStringSet(KEY_BROKEN, emptySet()).orEmpty().toSet()
 
-    fun markHealthy(id: String) {
-        val healthy = healthyIds() + id
-        val broken = brokenIds() - id
-        prefs.edit().putStringSet(KEY_HEALTHY, healthy).putStringSet(KEY_BROKEN, broken).apply()
+    /**
+     * Returns the updated (healthy, broken) pair, or null when the mark was
+     * already correct (no write, and callers skip re-reading/recomposing).
+     * Sets are capped: health dots for channels beyond the cap are dropped.
+     */
+    fun markHealthy(id: String): Pair<Set<String>, Set<String>>? {
+        val healthy = healthyIds()
+        val broken = brokenIds()
+        if (id in healthy && id !in broken) return null
+        val newHealthy = (healthy + id).take(MAX_HEALTH_IDS).toSet()
+        val newBroken = broken - id
+        prefs.edit().putStringSet(KEY_HEALTHY, newHealthy).putStringSet(KEY_BROKEN, newBroken).apply()
+        return newHealthy to newBroken
     }
 
-    fun markBroken(id: String) {
-        val broken = brokenIds() + id
-        val healthy = healthyIds() - id
-        prefs.edit().putStringSet(KEY_BROKEN, broken).putStringSet(KEY_HEALTHY, healthy).apply()
+    fun markBroken(id: String): Pair<Set<String>, Set<String>>? {
+        val healthy = healthyIds()
+        val broken = brokenIds()
+        if (id in broken && id !in healthy) return null
+        val newBroken = (broken + id).take(MAX_HEALTH_IDS).toSet()
+        val newHealthy = healthy - id
+        prefs.edit().putStringSet(KEY_BROKEN, newBroken).putStringSet(KEY_HEALTHY, newHealthy).apply()
+        return newHealthy to newBroken
     }
 
     // ---- theme accent ------------------------------------------------------
@@ -358,6 +390,13 @@ class Store(context: Context) {
         val next = reminders().toMutableSet()
         if (enabled) next += key else next -= key
         prefs.edit().putStringSet(KEY_REMINDERS, next).apply()
+    }
+
+    /** Remove [keys] in one write (boot-receiver pruning of expired reminders). */
+    fun removeReminders(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        // commit(): boot-receiver processes are killed soon after onReceive.
+        prefs.edit().putStringSet(KEY_REMINDERS, reminders() - keys.toSet()).commit()
     }
 
     fun clearReminders() {
@@ -429,5 +468,6 @@ class Store(context: Context) {
         private const val MAX_RECENTS = 24
         private const val MAX_HISTORY = 100
         private const val MAX_ALERTED = 500
+        private const val MAX_HEALTH_IDS = 2000
     }
 }

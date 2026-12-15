@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -68,6 +69,14 @@ object Recorder {
     private var job: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Bumped on start/stop: stale finalizers from a previous recording must
+     * not clear the state (or set the error) of a newer one. */
+    @Volatile private var generation = 0
+
+    /** Connection the recording job is currently blocked reading, so stop()
+     * can interrupt the read immediately instead of waiting out the timeout. */
+    @Volatile private var activeConn: HttpURLConnection? = null
+
     fun recordingsDir(context: Context): File {
         val base = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES)
             ?: context.filesDir
@@ -108,6 +117,7 @@ object Recorder {
         currentFile = finalFile
         startedAtMs = System.currentTimeMillis()
         isRecording = true
+        val gen = ++generation
         job = scope.launch {
             var failed = false
             try {
@@ -131,17 +141,23 @@ object Recorder {
                         tmpFile.delete()
                     }
                 }
-                if (failed) {
-                    recordingError = "Recording stopped — storage error (disk full?)"
+                // Only the current generation may clear state/set the error:
+                // a rapid restart must not be clobbered by the old finalizer.
+                if (gen == generation) {
+                    if (failed) {
+                        recordingError = "Recording stopped — storage error (disk full?)"
+                    }
+                    isRecording = false
                 }
-                isRecording = false
             }
         }
     }
 
     fun stop() {
+        generation++
         job?.cancel()
         job = null
+        runCatching { activeConn?.disconnect() }
         isRecording = false
     }
 
@@ -172,11 +188,9 @@ object Recorder {
                         if (!currentCoroutineContext().isActive) break
                         val segUrl = resolve(streamUrl, seg)
                         if (!seen.add(segUrl)) continue
-                        val bytes = fetchBytes(segUrl, ua, headers) ?: continue
-                        // Re-check after the (non-cancellable) download: stop()
-                        // during a fetch must not append one more segment.
-                        if (!currentCoroutineContext().isActive) break
-                        out.write(bytes)
+                        // Streamed socket->file (was: whole segment buffered in
+                        // memory, then copied again by toByteArray()).
+                        if (!fetchSegmentToFile(segUrl, ua, headers, out)) continue
                         out.flush()
                     }
                 } catch (e: java.io.IOException) {
@@ -212,27 +226,80 @@ object Recorder {
 
     private fun fetchText(url: String, ua: String, headers: Map<String, String>): String? {
         val conn = openConn(url, ua, headers)
-        return try {
+        activeConn = conn
+        var success = false
+        try {
             if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { input ->
+            val text = conn.inputStream.use { input ->
                 readCappedBytes(input, MAX_PLAYLIST_TEXT_BYTES)?.toString(Charsets.UTF_8)
             }
+            success = text != null
+            return text
         } catch (_: Exception) {
-            null
+            return null
         } finally {
-            conn.disconnect()
+            if (activeConn === conn) activeConn = null
+            // Success: let the keep-alive pool reuse this connection (the
+            // 2s playlist poll otherwise paid a fresh TCP+TLS handshake
+            // every poll). Failure/oversize: stream not fully consumed.
+            if (!success) conn.disconnect()
         }
     }
 
-    private fun fetchBytes(url: String, ua: String, headers: Map<String, String>): ByteArray? {
+    /**
+     * Streams one segment straight to [out] under the same byte cap as
+     * before. On over-cap the partial segment is truncated back to the
+     * pre-segment file position, preserving the old all-or-nothing segment
+     * semantics without holding the segment in memory.
+     */
+    private suspend fun fetchSegmentToFile(
+        url: String,
+        ua: String,
+        headers: Map<String, String>,
+        out: FileOutputStream,
+    ): Boolean {
         val conn = openConn(url, ua, headers)
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { readCappedBytes(it, MAX_SEGMENT_BYTES) }
+        activeConn = conn
+        var success = false
+        var startPos = -1L
+        try {
+            if (conn.responseCode !in 200..299) return false
+            val channel = out.channel
+            startPos = channel.position()
+            val buf = ByteArray(64 * 1024)
+            var total = 0
+            conn.inputStream.use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_SEGMENT_BYTES) {
+                        channel.truncate(startPos)
+                        channel.position(startPos)
+                        return false
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            success = true
+            return true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Stop during download: roll back the partial segment.
+            if (startPos >= 0) runCatching {
+                out.channel.truncate(startPos)
+                out.channel.position(startPos)
+            }
+            throw e
         } catch (_: Exception) {
-            null
+            if (startPos >= 0) runCatching {
+                out.channel.truncate(startPos)
+                out.channel.position(startPos)
+            }
+            return false
         } finally {
-            conn.disconnect()
+            if (activeConn === conn) activeConn = null
+            if (!success) conn.disconnect()
         }
     }
 }

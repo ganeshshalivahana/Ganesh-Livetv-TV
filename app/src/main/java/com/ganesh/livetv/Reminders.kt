@@ -30,13 +30,26 @@ object ReminderScheduler {
      * programmes that already started return false.
      */
     fun schedule(context: Context, channelId: String, channelName: String, title: String, startMs: Long): Boolean {
+        if (startMs <= System.currentTimeMillis()) return false
+        // Remember the display name so the boot receiver can rebuild the
+        // notification text after a reboot (channel lists aren't loaded then).
+        rememberNames(context, listOf(channelId to channelName))
+        return scheduleAlarm(context, channelId, channelName, title, startMs)
+    }
+
+    /** Batch-persists display names in ONE prefs write (keyword scans). */
+    fun rememberNames(context: Context, names: List<Pair<String, String>>) {
+        if (names.isEmpty()) return
+        val edit = context.getSharedPreferences("reminder_names", Context.MODE_PRIVATE).edit()
+        names.forEach { (id, name) -> edit.putString(id, name.take(128)) }
+        edit.apply()
+    }
+
+    /** Registers the alarm only (names already persisted via [rememberNames]). */
+    fun scheduleAlarm(context: Context, channelId: String, channelName: String, title: String, startMs: Long): Boolean {
         val now = System.currentTimeMillis()
         if (startMs <= now) return false
         val triggerAt = maxOf(startMs - LEAD_MS, now)
-        // Remember the display name so the boot receiver can rebuild the
-        // notification text after a reboot (channel lists aren't loaded then).
-        context.getSharedPreferences("reminder_names", Context.MODE_PRIVATE)
-            .edit().putString(channelId, channelName.take(128)).apply()
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = pendingIntent(context, channelId, channelName, title, startMs, create = true) ?: return false
         return try {
@@ -114,21 +127,30 @@ class BootReminderReceiver : BroadcastReceiver() {
         val store = Store(context)
         val names = context.getSharedPreferences("reminder_names", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
+        data class Pending(val channelId: String, val channelName: String, val title: String, val startMs: Long)
+        val pending = mutableListOf<Pending>()
+        val expired = mutableListOf<String>()
         store.reminders().forEach { key ->
             val parts = key.split("|", limit = 3)
-            if (parts.size == 3) {
-                val startMs = parts[1].toLongOrNull()
-                if (startMs != null && startMs > now) {
-                    val fallbackName = parts[0].substringBefore('@')
-                    ReminderScheduler.schedule(
-                        context,
-                        parts[0],
-                        names.getString(parts[0], fallbackName) ?: fallbackName,
-                        Uri.decode(parts[2]),
-                        startMs,
-                    )
-                }
+            val startMs = if (parts.size == 3) parts[1].toLongOrNull() else null
+            if (startMs != null && startMs > now) {
+                val fallbackName = parts[0].substringBefore('@')
+                pending += Pending(
+                    parts[0],
+                    names.getString(parts[0], fallbackName) ?: fallbackName,
+                    Uri.decode(parts[2]),
+                    startMs,
+                )
+            } else {
+                expired += key
             }
+        }
+        // Prune dead reminder keys once (they previously accumulated forever,
+        // and each schedule() rewrote the same display name per item).
+        if (expired.isNotEmpty()) store.removeReminders(expired)
+        ReminderScheduler.rememberNames(context, pending.map { it.channelId to it.channelName }.distinct())
+        pending.forEach { p ->
+            ReminderScheduler.scheduleAlarm(context, p.channelId, p.channelName, p.title, p.startMs)
         }
         store.forgetFutureAlerted(now)
     }

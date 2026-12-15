@@ -63,7 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
@@ -167,18 +170,24 @@ fun GuideScreen(
         }
     }
 
-    val searchResults = remember(query, epg, tickMs) {
+    // Debounced (200ms) and off-main: was a full-EPG scan in composition on
+    // every keystroke (and every 60s tick via the tickMs key).
+    val searchResults by produceState<List<Pair<Channel, Programme>>>(emptyList(), query, epg) {
         val q = query.trim()
         if (q.isEmpty()) {
-            emptyList()
+            value = emptyList()
         } else {
-            val from = tickMs - TimeUnit.HOURS.toMillis(1)
-            val to = tickMs + TimeUnit.HOURS.toMillis(36)
-            channels.flatMap { ch ->
-                epg[ch.id].orEmpty()
-                    .filter { it.startMs in from..to && it.title.contains(q, ignoreCase = true) }
-                    .map { ch to it }
-            }.sortedBy { it.second.startMs }.take(120)
+            delay(200)
+            val now = System.currentTimeMillis()
+            val from = now - TimeUnit.HOURS.toMillis(1)
+            val to = now + TimeUnit.HOURS.toMillis(36)
+            value = withContext(Dispatchers.Default) {
+                channels.flatMap { ch ->
+                    epg[ch.id].orEmpty()
+                        .filter { it.startMs in from..to && it.title.contains(q, ignoreCase = true) }
+                        .map { ch to it }
+                }.sortedBy { it.second.startMs }.take(120)
+            }
         }
     }
 

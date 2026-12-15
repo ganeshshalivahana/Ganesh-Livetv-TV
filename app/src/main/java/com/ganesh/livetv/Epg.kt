@@ -17,14 +17,21 @@ import java.util.zip.GZIPInputStream
  * which previously produced wrong programme times), with fallbacks for
  * offset-less timestamps (interpreted in the default timezone). 0 = invalid.
  */
+private val XMLTV_DATE_FORMATS = listOf(
+    "yyyyMMddHHmmss Z", "yyyyMMddHHmm Z", "yyyyMMddHHmmss", "yyyyMMddHHmm",
+)
+
+/** Per-thread formatters: SimpleDateFormat construction dominated EPG parse time. */
+private val xmltvFormatters = ThreadLocal.withInitial {
+    XMLTV_DATE_FORMATS.map { pattern ->
+        java.text.SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+    }
+}
+
 internal fun parseXmltvDate(s: String?): Long {
     if (s.isNullOrBlank()) return 0L
     val t = s.trim()
-    val formats = listOf(
-        "yyyyMMddHHmmss Z", "yyyyMMddHHmm Z", "yyyyMMddHHmmss", "yyyyMMddHHmm",
-    )
-    for (pattern in formats) {
-        val fmt = java.text.SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+    for (fmt in xmltvFormatters.get()) {
         try {
             fmt.parse(t)?.let { return it.time }
         } catch (_: Exception) {
@@ -85,7 +92,14 @@ object Epg {
     )
     private val MAX_AGE_MS = TimeUnit.HOURS.toMillis(20)
     private const val CACHE_FILE = "epg_cache.tsv"
-    private const val MAX_TSV_BYTES = 4 * 1024 * 1024
+
+    // Must exceed anything writeCache can legitimately produce: a cap below
+    // the written size made the cache unreadable every launch (full
+    // re-download forever) for large matched channel sets.
+    private const val MAX_TSV_BYTES = 16 * 1024 * 1024
+
+    /** Serializes load(): concurrent downloads raced on one cache temp file. */
+    private val loadLock = Any()
     // Decompressed-size and wall-clock budgets for guide downloads: a
     // compromised/redirected source serving a gzip bomb or a slow-drip
     // stream must not OOM/hang a weak TV box (readTimeout is per-read only).
@@ -103,9 +117,20 @@ object Epg {
      * the first source that parses. Returns an empty map on any failure
      * (guide UI simply shows no programme info then).
      */
-    fun load(context: Context, channels: List<Channel>): Map<String, List<Programme>> {
+    /**
+     * Parsed cache entry for callers that already peeked ([peekCache]) for
+     * instant display, so the same TSV is not read/parsed twice per launch.
+     */
+    fun peekCache(context: Context): Triple<Long, String?, Map<String, List<Programme>>>? =
+        readCache(File(context.filesDir, CACHE_FILE))
+
+    fun load(
+        context: Context,
+        channels: List<Channel>,
+        cachedEntry: Triple<Long, String?, Map<String, List<Programme>>>? = null,
+    ): Map<String, List<Programme>> = synchronized(loadLock) {
         val cacheFile = File(context.filesDir, CACHE_FILE)
-        val cached = readCache(cacheFile)
+        val cached = cachedEntry ?: readCache(cacheFile)
         val cachedAt = cached?.first ?: 0L
         // Freshness is tied to the exact channel set the cache was built for:
         // any-overlap freshness served a stale guide (missing the new
@@ -130,9 +155,14 @@ object Epg {
         return cached?.third ?: emptyMap()
     }
 
+    /** Per-thread formatter (was a fresh SimpleDateFormat per call). */
+    private val timeFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("h:mm a", Locale.getDefault())
+    }
+
     /** Locale time like "7:30 PM" for programme boundary labels. */
     fun formatTime(ms: Long): String =
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(java.util.Date(ms))
+        timeFormatter.get().format(java.util.Date(ms))
 
     /** Instant cached programmes (any age), empty if no cache yet. */
     fun loadCached(context: Context): Map<String, List<Programme>> {
@@ -140,15 +170,29 @@ object Epg {
         return cached.third
     }
 
-    /** (now, next) programme pair at [nowMs], either may be null. */
+    /**
+     * (now, next) programme pair at [nowMs], either may be null.
+     * Single-pass O(n) with no copy/sort, result-identical to the previous
+     * sorted implementation for any input order (ties keep the earliest
+     * entry in list order, mirroring the stable sort).
+     */
     fun nowAndNext(programmes: List<Programme>, nowMs: Long): Pair<Programme?, Programme?> {
         if (programmes.isEmpty()) return null to null
-        val sorted = programmes.sortedBy { it.startMs }
-        val now = sorted.firstOrNull { nowMs in it.startMs until it.endMs }
-        val next = if (now != null) {
-            sorted.firstOrNull { it.startMs >= now.endMs }
-        } else {
-            sorted.firstOrNull { it.startMs > nowMs }
+        var now: Programme? = null
+        for (p in programmes) {
+            if (nowMs in p.startMs until p.endMs) {
+                val cur = now
+                if (cur == null || p.startMs < cur.startMs) now = p
+            }
+        }
+        var next: Programme? = null
+        val cur = now
+        for (p in programmes) {
+            val qualifies = if (cur != null) p.startMs >= cur.endMs else p.startMs > nowMs
+            if (qualifies) {
+                val best = next
+                if (best == null || p.startMs < best.startMs) next = p
+            }
         }
         return now to next
     }
@@ -207,8 +251,18 @@ object Epg {
 
         val displayNames = HashMap<String, String>() // guide id -> display name
         val guideToOurs = HashMap<String, String>()  // guide id -> our Channel.id
+        // Negative verdicts are cached too, but only once the guide channel
+        // definition has been seen (its display name is then final for this
+        // parse). Unmatched guides are the overwhelming majority; without
+        // this every programme re-runs name matching and date parsing.
+        val guideMiss = HashSet<String>()
+        val seenGuideChannels = HashSet<String>()
         val result = HashMap<String, MutableList<Programme>>()
         val parseDeadlineMs = System.currentTimeMillis() + MAX_PARSE_MS
+        // Trim window computed up front so out-of-window programmes are
+        // never retained in memory (previously trimmed after the parse).
+        val dayAgo = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+        val dayAhead = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(3)
         var eventCount = 0L
 
         val parser: XmlPullParser = XmlPullParserFactory.newInstance().apply {
@@ -230,6 +284,7 @@ object Epg {
                         "channel" -> {
                             inChannel = true
                             currentChannelId = parser.getAttributeValue(null, "id")
+                            currentChannelId?.let { seenGuideChannels.add(it) }
                         }
                         "display-name" -> {
                             if (inChannel && currentChannelId != null) {
@@ -242,9 +297,17 @@ object Epg {
                             }
                         }
                         "programme" -> {
-                            progChannel = parser.getAttributeValue(null, "channel")
-                            progStart = parseXmltvDate(parser.getAttributeValue(null, "start"))
-                            progEnd = parseXmltvDate(parser.getAttributeValue(null, "stop"))
+                            val gid = parser.getAttributeValue(null, "channel")
+                            if (gid != null && gid in guideMiss) {
+                                // Known-unmatched guide channel: skip date
+                                // parsing and the title read entirely.
+                                // progChannel=null also disables the title branch.
+                                progChannel = null
+                            } else {
+                                progChannel = gid
+                                progStart = parseXmltvDate(parser.getAttributeValue(null, "start"))
+                                progEnd = parseXmltvDate(parser.getAttributeValue(null, "stop"))
+                            }
                             progTitle = null
                         }
                         "title" -> {
@@ -266,7 +329,10 @@ object Epg {
                                 val ours = guideToOurs[gid]
                                     ?: matchGuideId(gid, displayNames[gid], wantedByGuideId, wantedByName)
                                         ?.also { guideToOurs[gid] = it }
-                                if (ours != null) {
+                                if (ours == null && gid in seenGuideChannels) {
+                                    guideMiss.add(gid)
+                                }
+                                if (ours != null && progEnd > dayAgo && progStart < dayAhead) {
                                     result.getOrPut(ours) { mutableListOf() }
                                         .add(Programme(progTitle!!.trim(), progStart, progEnd))
                                 }
@@ -283,9 +349,8 @@ object Epg {
             }
             event = parser.next()
         }
-        // Keep a bounded window around today to bound memory/cache size.
-        val dayAgo = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
-        val dayAhead = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(3)
+        // Keep a bounded window around today to bound memory/cache size
+        // (window filtering already happened inline during the parse).
         val trimmed = result.mapValues { (_, list) ->
             list.filter { it.endMs > dayAgo && it.startMs < dayAhead }
                 .distinctBy { Triple(it.title, it.startMs, it.endMs) }
@@ -313,11 +378,14 @@ object Epg {
         return null
     }
 
+    private val QUALITY_SUFFIX_REGEX = Regex("\\(\\d{3,4}p\\)")
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+
     /** "ETV Telugu.in" / "ETV Telugu (576p)" -> "etvtelugu" */
     private fun normalizeName(name: String): String {
         var s = name.lowercase()
-        s = s.replace(Regex("\\(\\d{3,4}p\\)"), "")
-        s = s.replace(Regex("[^a-z0-9]"), "")
+        s = s.replace(QUALITY_SUFFIX_REGEX, "")
+        s = s.replace(NON_ALNUM_REGEX, "")
         if (s.endsWith("in") && s.length > 4) s = s.dropLast(2)
         return s
     }
@@ -328,45 +396,59 @@ object Epg {
     private fun readCache(file: File): Triple<Long, String?, Map<String, List<Programme>>>? {
         return try {
             if (!file.isFile || file.length() > MAX_TSV_BYTES) return null
-            val lines = file.readLines(Charsets.UTF_8)
-            if (lines.isEmpty()) return null
-            val header = lines[0].removePrefix("#").split("|")
-            val fetchedAt = header[0].toLongOrNull() ?: return null
-            val channelTag = header.getOrNull(1)
-            val map = HashMap<String, MutableList<Programme>>()
-            for (line in lines.drop(1)) {
-                val parts = line.split('\t')
-                if (parts.size < 4) continue
-                val start = parts[1].toLongOrNull() ?: continue
-                val end = parts[2].toLongOrNull() ?: continue
-                map.getOrPut(parts[0]) { mutableListOf() }
-                    .add(Programme(parts[3], start, end))
+            // Streamed line-by-line (was readLines(): whole file as a list).
+            file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                val iter = lines.iterator()
+                if (!iter.hasNext()) return@useLines null
+                val header = iter.next().removePrefix("#").split("|")
+                val fetchedAt = header[0].toLongOrNull() ?: return@useLines null
+                val channelTag = header.getOrNull(1)
+                val map = HashMap<String, MutableList<Programme>>()
+                for (line in iter) {
+                    val parts = line.split('\t')
+                    if (parts.size < 4) continue
+                    val start = parts[1].toLongOrNull() ?: continue
+                    val end = parts[2].toLongOrNull() ?: continue
+                    map.getOrPut(parts[0]) { mutableListOf() }
+                        .add(Programme(parts[3], start, end))
+                }
+                Triple(fetchedAt, channelTag, map.mapValues { it.value.sortedBy { p -> p.startMs } })
             }
-            Triple(fetchedAt, channelTag, map.mapValues { it.value.sortedBy { p -> p.startMs } })
         } catch (_: Exception) {
             null
         }
     }
 
     private fun writeCache(file: File, data: Map<String, List<Programme>>, channelTag: String) {
-        try {
-            val sb = StringBuilder()
-            sb.append('#').append(System.currentTimeMillis()).append('|').append(channelTag).append('\n')
+        // Streamed straight to disk (was one giant StringBuilder + String,
+        // i.e. two full copies of the cache in memory at once).
+        fun java.io.BufferedWriter.writeCacheTo() {
+            write('#'.code)
+            write(System.currentTimeMillis().toString())
+            write("|")
+            write(channelTag)
+            write('\n'.code)
             for ((id, programmes) in data) {
                 for (p in programmes) {
                     val title = p.title.replace('\t', ' ').replace('\n', ' ').trim()
-                    sb.append(id).append('\t')
-                        .append(p.startMs).append('\t')
-                        .append(p.endMs).append('\t')
-                        .append(title).append('\n')
+                    write(id)
+                    write('\t'.code)
+                    write(p.startMs.toString())
+                    write('\t'.code)
+                    write(p.endMs.toString())
+                    write('\t'.code)
+                    write(title)
+                    write('\n'.code)
                 }
             }
+        }
+        try {
             // Temp-file + rename: a kill mid-write must not leave a truncated
             // cache that reads back as valid-but-partial for up to 20 h.
             val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(sb.toString(), Charsets.UTF_8)
+            tmp.bufferedWriter(Charsets.UTF_8).use { it.writeCacheTo() }
             if (!tmp.renameTo(file)) {
-                file.writeText(sb.toString(), Charsets.UTF_8)
+                file.bufferedWriter(Charsets.UTF_8).use { it.writeCacheTo() }
                 tmp.delete()
             }
         } catch (_: Exception) {

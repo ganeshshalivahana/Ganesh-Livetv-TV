@@ -97,6 +97,30 @@ class AuditFixesTest {
     }
 
     @Test
+    fun loadControlProfilesSatisfyMedia3Validation() {
+        // DefaultLoadControl.Builder.build() throws IllegalArgumentException
+        // when minBufferMs < bufferForPlayback(afterRebuffer). The slow-live
+        // profile shipped with 12s < 15s and crashed the app at startup on
+        // TV (resume-last-channel play). Pin the invariant for all profiles.
+        val profiles = listOf(FAST_BUFFER_DURATIONS_MS, STABLE_BUFFER_DURATIONS_MS, SLOW_LIVE_BUFFER_DURATIONS_MS)
+        for (d in profiles) {
+            assertEquals(4, d.size)
+            assertTrue("min<=max: ${d.toList()}", d[0] <= d[1])
+            assertTrue("min>=playback: ${d.toList()}", d[0] >= d[2])
+            assertTrue("min>=afterRebuffer: ${d.toList()}", d[0] >= d[3])
+        }
+        // Slow-live (Sun Gemini/ridsys) intent: deep bank capacity, short
+        // resume bank (a 15s resume threshold caused 45s+ freezes on TV).
+        assertTrue(SLOW_LIVE_BUFFER_DURATIONS_MS[1] >= 120_000)
+        assertTrue(SLOW_LIVE_BUFFER_DURATIONS_MS[3] in 5_000..10_000)
+        // Byte ceilings: ordered by profile, and the slow-live ceiling must
+        // still cover its nominal ~2.7 Mbps x 120s (~40 MB) cushion.
+        assertTrue(FAST_TARGET_BUFFER_BYTES < STABLE_TARGET_BUFFER_BYTES)
+        assertTrue(STABLE_TARGET_BUFFER_BYTES < SLOW_LIVE_TARGET_BUFFER_BYTES)
+        assertTrue(SLOW_LIVE_TARGET_BUFFER_BYTES >= 40 * 1024 * 1024)
+    }
+
+    @Test
     fun logoCacheBudgetIsMeasuredInKiB() {
         // LruCache maxSize is in sizeOf() units (KiB here): 192 KiB total was
         // smaller than one decoded logo. Budget must be multiple MiB.

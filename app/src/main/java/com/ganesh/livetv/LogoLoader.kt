@@ -7,12 +7,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /** Caps concurrent logo fetches/decodes so slow devices don't jank on scroll. */
 private val logoSemaphore = Semaphore(4)
@@ -28,6 +33,14 @@ internal const val LOGO_CACHE_MAX_KIB = 8 * 1024
 private val logoCache = object : LruCache<String, Bitmap>(LOGO_CACHE_MAX_KIB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
+
+/** URL -> failure time (ms). Dead logos are not refetched on every bind. */
+private val logoFailures = ConcurrentHashMap<String, Long>()
+private const val LOGO_FAILURE_TTL_MS = 60 * 60 * 1000L
+
+/** URL -> in-flight load, so the same logo in several tiles fetches once. */
+private val logoInFlight = ConcurrentHashMap<String, Deferred<Bitmap?>>()
+private val logoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /**
  * Loads a channel logo bitmap off the main thread (cached).
@@ -45,13 +58,27 @@ fun rememberLogoBitmap(logoUrl: String?): ImageBitmap? {
             value = it.asImageBitmap()
             return@produceState
         }
+        val failedAt = logoFailures[logoUrl]
+        if (failedAt != null && System.currentTimeMillis() - failedAt < LOGO_FAILURE_TTL_MS) {
+            value = null
+            return@produceState
+        }
         val bitmap = withContext(Dispatchers.IO) {
-            logoSemaphore.withPermit { loadLogo(logoUrl) }
+            val deferred = logoInFlight.computeIfAbsent(logoUrl) { u ->
+                logoScope.async { logoSemaphore.withPermit { loadLogo(u) } }
+            }
+            try {
+                deferred.await()
+            } finally {
+                logoInFlight.remove(logoUrl, deferred)
+            }
         }
         if (bitmap != null) {
             logoCache.put(logoUrl, bitmap)
+            logoFailures.remove(logoUrl)
             value = bitmap.asImageBitmap()
         } else {
+            logoFailures[logoUrl] = System.currentTimeMillis()
             value = null
         }
     }

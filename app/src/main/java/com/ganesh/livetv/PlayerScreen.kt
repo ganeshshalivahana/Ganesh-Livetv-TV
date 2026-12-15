@@ -1268,7 +1268,10 @@ private fun BoxScope.PlaybackReadouts(
     LaunchedEffect(controlsVisible, isPlaying) {
         if (controlsVisible || !isPlaying) {
             while (true) {
-                delay(1_000)
+                // 1s only while controls are up (live buf readout); the
+                // paused-only readout changes at second granularity — 5s
+                // is plenty and quarters the wakeups while paused.
+                delay(if (controlsVisible) 1_000 else 5_000)
                 tick++
             }
         }
@@ -1327,7 +1330,9 @@ private fun CircleIconButton(
     onFocusGained: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    GlassCircleButton(onClick = onClick, modifier = modifier, size = size, onFocusGained = onFocusGained) {
+    // Dense button row over video: no 16dp elevation shadow per button
+    // (offscreen blur x~12 on phones; TV already skips shadows entirely).
+    GlassCircleButton(onClick = onClick, modifier = modifier, size = size, elevated = false, onFocusGained = onFocusGained) {
         content()
     }
 }
@@ -1353,6 +1358,8 @@ fun ChannelLogoTile(channel: Channel, size: androidx.compose.ui.unit.Dp) {
     }
 }
 
+private val WHITESPACE_REGEX = Regex("""\s+""")
+
 private fun initials(name: String): String =
-    name.split(Regex("""\s+""")).mapNotNull { it.firstOrNull() }.take(2)
+    name.split(WHITESPACE_REGEX).mapNotNull { it.firstOrNull() }.take(2)
         .joinToString("") { it.uppercaseChar().toString() }.ifBlank { "TV" }

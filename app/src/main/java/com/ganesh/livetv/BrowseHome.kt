@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -130,15 +131,9 @@ fun SplitBrowseHome(
     // 300ms settle debounce: single Down presses react almost immediately,
     // while holding Down (focus keeps moving, timer keeps resetting) still
     // only loads the channel where focus finally stops.
-    // Wall-clock tick so NOW labels/progress refresh as programmes roll over
-    // (previously captured once and frozen for the whole home session).
-    var nowTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000)
-            nowTickMs = System.currentTimeMillis()
-        }
-    }
+    // NOTE: the 30s NOW-label tick is owned inside ChannelListPane /
+    // PreviewPane now, so this root (header + search field) does not
+    // recompose every 30s while browsing.
 
     LaunchedEffect(previewChannel?.id, previewSuspended) {
         // Mini-player session active (Back from player): keep its channel
@@ -310,12 +305,12 @@ fun SplitBrowseHome(
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             onOpenMultiView = onOpenMultiView,
-                            nowMs = nowTickMs,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         ChannelListPane(
                             listChannels = listChannels,
                             allChannels = allChannels,
+                            numberByIdAll = numberByIdAll,
                             epg = epg,
                             favorites = favorites,
                             healthyIds = healthyIds,
@@ -335,7 +330,6 @@ fun SplitBrowseHome(
                                 }
                             },
                             onToggleFavorite = onToggleFavorite,
-                            nowMs = nowTickMs,
                             listState = listState,
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         )
@@ -348,6 +342,7 @@ fun SplitBrowseHome(
                         ChannelListPane(
                             listChannels = listChannels,
                             allChannels = allChannels,
+                            numberByIdAll = numberByIdAll,
                             epg = epg,
                             favorites = favorites,
                             healthyIds = healthyIds,
@@ -367,7 +362,6 @@ fun SplitBrowseHome(
                                 }
                             },
                             onToggleFavorite = onToggleFavorite,
-                            nowMs = nowTickMs,
                             listState = listState,
                             modifier = Modifier.weight(0.38f).fillMaxHeight(),
                         )
@@ -382,7 +376,6 @@ fun SplitBrowseHome(
                             channelNumber = previewChannel?.let { numberByIdAll[it.id] ?: 0 } ?: 0,
                             onWatch = { previewChannel?.let { onWatch(it, listChannels) } },
                             onOpenMultiView = onOpenMultiView,
-                            nowMs = nowTickMs,
                             modifier = Modifier.weight(0.62f).fillMaxHeight(),
                         )
                     }
@@ -418,18 +411,25 @@ private fun ChannelListPane(
     onFirstPlaced: () -> Unit,
     onTapChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    numberByIdAll: Map<String, Int>,
     modifier: Modifier = Modifier,
-    nowMs: Long = System.currentTimeMillis(),
     listState: LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
-    val numberById = remember(allChannels) {
-        allChannels.mapIndexed { index, ch -> ch.id to (index + 1) }.toMap()
+    // 30s tick owned HERE (was hoisted to the SplitBrowseHome root, which
+    // recomposed the header/search field every 30s while browsing).
+    var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            tickMs = System.currentTimeMillis()
+        }
     }
     // One pass for every row's "now playing" label (instead of sorting each
     // row's programme list during composition on every focus change).
-    // Keyed on nowMs (30s tick from SplitBrowseHome) so labels roll over.
-    val nowTitles = remember(epg, listChannels, nowMs) {
-        listChannels.associate { it.id to Epg.nowAndNext(epg[it.id].orEmpty(), nowMs).first }
+    // Keyed on ALL channels (not the filtered list) so search keystrokes
+    // don't recompute it; rolls over on the pane-local 30s tick.
+    val nowTitles = remember(epg, allChannels, tickMs) {
+        allChannels.associate { it.id to Epg.nowAndNext(epg[it.id].orEmpty(), tickMs).first }
     }
     Column(
         modifier
@@ -460,100 +460,143 @@ private fun ChannelListPane(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(listChannels, key = { _, ch -> ch.id }, contentType = { _, _ -> "channel" }) { index, channel ->
-                    var rowFocused by remember(channel.id) { mutableStateOf(false) }
-                    val isPreview = channel.id == previewId
-                    // No scale animation on rows: focus feedback is instant
-                    // (border + background only) so Down-key browsing on slow
-                    // TV hardware never waits on animation frames.
-                    val nowProgramme = nowTitles[channel.id]
-                    val rowModifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isTv && index == 0) {
-                                Modifier
-                                    .focusRequester(firstFocusRequester)
-                                    .onPlaced { onFirstPlaced() }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .onFocusChanged { state ->
-                            rowFocused = state.isFocused
-                            if (state.isFocused) onFocusChannel(channel)
-                        }
-                        .then(
-                            if (rowFocused) {
-                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
-                            } else if (isPreview) {
-                                Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            when {
-                                rowFocused -> Accent.copy(alpha = 0.16f)
-                                isPreview -> Color.White.copy(alpha = 0.07f)
-                                else -> Color.Transparent
-                            },
-                        )
-                        // NOTE: no explicit .focusable() — clickable() is
-                        // already focusable; a second one swallows Centre.
-                        .clickable { onTapChannel(channel) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${numberById[channel.id] ?: (index + 1)}",
-                            color = if (rowFocused || isPreview) Accent else TextMuted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.width(30.dp),
-                            maxLines = 1,
-                        )
-                        ChannelLogoTile(channel, size = if (isTv) 50.dp else 46.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                channel.name,
-                                color = TextPrimary,
-                                fontSize = if (isTv) 16.sp else 15.sp,
-                                fontWeight = if (isPreview) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                nowProgramme?.let { "▶ ${it.title}" } ?: channel.group,
-                                color = if (nowProgramme != null) Accent else TextMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (channel.id in healthyIds || channel.id in brokenIds) {
-                            Box(
-                                Modifier.size(10.dp).clip(CircleShape)
-                                    .background(if (channel.id in healthyIds) Color(0xFF3ECF8E) else AccentRed)
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        if (isTv) {
-                            if (channel.id in favorites) {
-                                Icon(Icons.Filled.Star, contentDescription = "Favorite", tint = Accent, modifier = Modifier.size(20.dp))
-                            }
-                        } else {
-                            IconButton(onClick = { onToggleFavorite(channel) }, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    if (channel.id in favorites) Icons.Filled.Star else Icons.Filled.StarBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (channel.id in favorites) Accent else TextMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
+                    ChannelRow(
+                        channel = channel,
+                        channelNumber = numberByIdAll[channel.id] ?: (index + 1),
+                        isPreview = channel.id == previewId,
+                        isTv = isTv,
+                        isFirst = index == 0,
+                        firstFocusRequester = firstFocusRequester,
+                        nowProgramme = nowTitles[channel.id],
+                        isHealthy = channel.id in healthyIds,
+                        isBroken = channel.id in brokenIds,
+                        isFavorite = channel.id in favorites,
+                        onFocusChannel = onFocusChannel,
+                        onFirstPlaced = onFirstPlaced,
+                        onTapChannel = onTapChannel,
+                        onToggleFavorite = onToggleFavorite,
+                    )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * One channel row as a skippable composable with primitive/stable params:
+ * on preview (focus) changes only the old/new preview rows recompose,
+ * instead of every visible row re-executing (the previous inline item
+ * lambda could not be skipped).
+ */
+@Composable
+private fun ChannelRow(
+    channel: Channel,
+    channelNumber: Int,
+    isPreview: Boolean,
+    isTv: Boolean,
+    isFirst: Boolean,
+    firstFocusRequester: FocusRequester,
+    nowProgramme: Programme?,
+    isHealthy: Boolean,
+    isBroken: Boolean,
+    isFavorite: Boolean,
+    onFocusChannel: (Channel) -> Unit,
+    onFirstPlaced: () -> Unit,
+    onTapChannel: (Channel) -> Unit,
+    onToggleFavorite: (Channel) -> Unit,
+) {
+    val currentOnFocus by rememberUpdatedState(onFocusChannel)
+    val currentOnFirstPlaced by rememberUpdatedState(onFirstPlaced)
+    val currentOnTap by rememberUpdatedState(onTapChannel)
+    val currentOnToggleFavorite by rememberUpdatedState(onToggleFavorite)
+    var rowFocused by remember(channel.id) { mutableStateOf(false) }
+    // No scale animation on rows: focus feedback is instant
+    // (border + background only) so Down-key browsing on slow
+    // TV hardware never waits on animation frames.
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .then(
+            if (isTv && isFirst) {
+                Modifier
+                    .focusRequester(firstFocusRequester)
+                    .onPlaced { currentOnFirstPlaced() }
+            } else {
+                Modifier
+            },
+        )
+        .onFocusChanged { state ->
+            rowFocused = state.isFocused
+            if (state.isFocused) currentOnFocus(channel)
+        }
+        .then(
+            if (rowFocused) {
+                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
+            } else if (isPreview) {
+                Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+            } else {
+                Modifier
+            },
+        )
+        .clip(RoundedCornerShape(16.dp))
+        .background(
+            when {
+                rowFocused -> Accent.copy(alpha = 0.16f)
+                isPreview -> Color.White.copy(alpha = 0.07f)
+                else -> Color.Transparent
+            },
+        )
+        // NOTE: no explicit .focusable() — clickable() is
+        // already focusable; a second one swallows Centre.
+        .clickable { currentOnTap(channel) }
+        .padding(horizontal = 8.dp, vertical = 6.dp)
+    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "$channelNumber",
+            color = if (rowFocused || isPreview) Accent else TextMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.width(30.dp),
+            maxLines = 1,
+        )
+        ChannelLogoTile(channel, size = if (isTv) 50.dp else 46.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                channel.name,
+                color = TextPrimary,
+                fontSize = if (isTv) 16.sp else 15.sp,
+                fontWeight = if (isPreview) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                nowProgramme?.let { "▶ ${it.title}" } ?: channel.group,
+                color = if (nowProgramme != null) Accent else TextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (isHealthy || isBroken) {
+            Box(
+                Modifier.size(10.dp).clip(CircleShape)
+                    .background(if (isHealthy) Color(0xFF3ECF8E) else AccentRed)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        if (isTv) {
+            if (isFavorite) {
+                Icon(Icons.Filled.Star, contentDescription = "Favorite", tint = Accent, modifier = Modifier.size(20.dp))
+            }
+        } else {
+            IconButton(onClick = { currentOnToggleFavorite(channel) }, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                    contentDescription = "Favorite",
+                    tint = if (isFavorite) Accent else TextMuted,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }
@@ -572,10 +615,18 @@ private fun PreviewPane(
     onToggleFavorite: (Channel) -> Unit,
     onWatch: () -> Unit,
     modifier: Modifier = Modifier,
-    nowMs: Long = System.currentTimeMillis(),
 ) {
-    val (nowProgramme, nextProgramme) = remember(channel?.id, programmes, nowMs) {
-        Epg.nowAndNext(programmes, nowMs)
+    // Pane-local 30s tick (was hoisted to the SplitBrowseHome root, which
+    // recomposed header/search/list every 30s while browsing).
+    var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            tickMs = System.currentTimeMillis()
+        }
+    }
+    val (nowProgramme, nextProgramme) = remember(channel?.id, programmes, tickMs) {
+        Epg.nowAndNext(programmes, tickMs)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Wide/TV: video takes the remaining height so the info panel below
@@ -632,11 +683,7 @@ private fun PreviewPane(
             // Bottom gradient + LIVE / quality pills.
             Box(
                 Modifier.fillMaxWidth().height(64.dp).align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
-                        ),
-                    ),
+                    .background(PREVIEW_BOTTOM_GRADIENT),
             )
             Row(
                 Modifier.align(Alignment.BottomStart).padding(14.dp),
@@ -746,7 +793,7 @@ private fun PreviewPane(
                     )
                     Spacer(Modifier.height(6.dp))
                     val span = (nowProgramme.endMs - nowProgramme.startMs).coerceAtLeast(1L)
-                    val frac = ((nowMs - nowProgramme.startMs).toFloat() / span).coerceIn(0f, 1f)
+                    val frac = ((tickMs - nowProgramme.startMs).toFloat() / span).coerceIn(0f, 1f)
                     LinearProgressIndicator(
                         progress = { frac },
                         color = Accent,
@@ -794,6 +841,11 @@ private fun PreviewPane(
         }
     }
 }
+
+/** Constant preview scrim (was allocated per PreviewPane recomposition). */
+private val PREVIEW_BOTTOM_GRADIENT = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+)
 
 private fun digitForKey(key: Key): Char? = when (key) {
     Key.Zero, Key.NumPad0 -> '0'

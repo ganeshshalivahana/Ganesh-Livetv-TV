@@ -42,6 +42,19 @@ import androidx.compose.ui.unit.dp
  * Uses a simulated glass fill instead of a real-time backdrop blur so it
  * stays smooth on weak TV hardware.
  */
+
+/** Process-wide TV/leanback detection (was a service+package-manager lookup
+ * per glass surface — dozens per screen). TV-ness never changes at runtime. */
+@Volatile private var cachedIsTvLike: Boolean? = null
+
+private fun isTvLikeDevice(context: android.content.Context): Boolean {
+    cachedIsTvLike?.let { return it }
+    val uiMode = context.getSystemService(android.app.UiModeManager::class.java)
+    val v = uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+        context.packageManager.hasSystemFeature("android.software.leanback")
+    cachedIsTvLike = v
+    return v
+}
 @Composable
 fun Modifier.liquidGlass(
     shape: Shape,
@@ -77,11 +90,7 @@ fun Modifier.liquidGlass(
     // "slow issue draw commands" dominating during scroll/focus). On TV/leanback
     // keep the gradient fill + rim, drop shadow and bloom/bounce overlays.
     val context = androidx.compose.ui.platform.LocalContext.current
-    val isTvLike = remember(context) {
-        val uiMode = context.getSystemService(android.app.UiModeManager::class.java)
-        uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
-            context.packageManager.hasSystemFeature("android.software.leanback")
-    }
+    val isTvLike = isTvLikeDevice(context)
     val withShadow = if (elevated && !isTvLike) {
         this.shadow(
             elevation = 16.dp,
@@ -96,25 +105,29 @@ fun Modifier.liquidGlass(
     // drawBehind allocated on every draw of every glass surface (GC churn /
     // jank while scrolling on weak TV hardware).
     var glassSize by remember { mutableStateOf(IntSize.Zero) }
-    val bloom = remember(glassSize) {
+    // On TV the bloom/bounce brushes are never drawn (drawBehind skips them),
+    // so don't build them — and don't track size at all (onSizeChanged state
+    // writes were recomposing every surface for nothing).
+    val bloom = if (isTvLike) null else remember(glassSize) {
         if (glassSize == IntSize.Zero) null else Brush.radialGradient(
             colors = listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
             center = Offset(glassSize.width * 0.18f, glassSize.height * 0.04f),
             radius = (maxOf(glassSize.width, glassSize.height) * 0.78f).coerceAtLeast(1f),
         )
     }
-    val bounce = remember(glassSize) {
+    val bounce = if (isTvLike) null else remember(glassSize) {
         if (glassSize == IntSize.Zero) null else Brush.verticalGradient(
             colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.10f)),
             startY = glassSize.height * 0.62f,
             endY = glassSize.height.toFloat(),
         )
     }
-    return withShadow
+    val base = withShadow
         .clip(shape)
         .background(fill)
         .border(borderWidth, rim, shape)
-        .onSizeChanged { glassSize = it }
+    val sized = if (isTvLike) base else base.onSizeChanged { glassSize = it }
+    return sized
         .drawBehind {
             if (size.minDimension <= 0f || isTvLike) return@drawBehind
             // Specular bloom from the top-left corner.
@@ -140,24 +153,29 @@ fun GlassAmbientBackground(
     val bgBrush = remember {
         Brush.verticalGradient(listOf(Color(0xFF101927), Bg, Color(0xFF070A10)))
     }
+    // Three full-screen glow circles are pure overdraw on weak TV GPUs
+    // (and invisible behind mostly-opaque content like MultiView tiles).
+    val tvLike = isTvLikeDevice(androidx.compose.ui.platform.LocalContext.current)
     Box(
         modifier = modifier.drawBehind {
             drawRect(brush = bgBrush)
-            drawCircle(
-                color = accent.copy(alpha = 0.16f),
-                radius = size.width * 0.55f,
-                center = Offset(size.width * 0.92f, size.height * 0.02f),
-            )
-            drawCircle(
-                color = Color(0xFF3D6FB5).copy(alpha = 0.14f),
-                radius = size.width * 0.45f,
-                center = Offset(size.width * 0.05f, size.height * 0.98f),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.05f),
-                radius = size.width * 0.35f,
-                center = Offset(size.width * 0.25f, size.height * 0.12f),
-            )
+            if (!tvLike) {
+                drawCircle(
+                    color = accent.copy(alpha = 0.16f),
+                    radius = size.width * 0.55f,
+                    center = Offset(size.width * 0.92f, size.height * 0.02f),
+                )
+                drawCircle(
+                    color = Color(0xFF3D6FB5).copy(alpha = 0.14f),
+                    radius = size.width * 0.45f,
+                    center = Offset(size.width * 0.05f, size.height * 0.98f),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.05f),
+                    radius = size.width * 0.35f,
+                    center = Offset(size.width * 0.25f, size.height * 0.12f),
+                )
+            }
         },
         content = content,
     )
@@ -169,6 +187,7 @@ fun GlassCircleButton(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     tintColor: Color? = null,
+    elevated: Boolean = true,
     onFocusGained: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -188,7 +207,7 @@ fun GlassCircleButton(
                 focused = state.isFocused
                 if (state.isFocused) onFocusGained?.invoke()
             }
-            .liquidGlass(CircleShape, tintColor = tintColor, pressed = pressed, elevated = true)
+            .liquidGlass(CircleShape, tintColor = tintColor, pressed = pressed, elevated = elevated)
             .then(if (focused) Modifier.border(2.dp, Accent, CircleShape) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,

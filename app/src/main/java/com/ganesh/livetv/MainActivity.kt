@@ -69,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -94,7 +95,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -116,6 +119,10 @@ class MainActivity : ComponentActivity() {
         externalPlaylistUri = intent?.data?.takeIf { isPlaylistIntent(intent) }
         readOpenExtras(intent)
         readSearchIntent(intent)
+        // Apply the persisted accent BEFORE first composition: doing it in a
+        // LaunchedEffect repainted/recomposed the whole tree right after the
+        // first frame on every cold start.
+        Accent = AccentPacks.firstOrNull { it.first == Store(applicationContext).accentName() }?.second ?: Accent
         setContent {
             GaneshLiveTvTheme {
                 val density = LocalDensity.current
@@ -216,6 +223,10 @@ private const val GROUP_RECENT = "Recent"
 private const val CUSTOM_PLAYLIST = "custom_playlist.m3u"
 private const val MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
 
+/** Cap on keyword-alert alarms per keyword (nearest future programmes):
+ * a broad keyword must not register thousands of alarms (UI freeze + ANR). */
+private const val MAX_KEYWORD_ALERTS_PER_KEYWORD = 25
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun GaneshLiveTvApp(
@@ -241,9 +252,10 @@ private fun GaneshLiveTvApp(
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var isCustom by remember { mutableStateOf(false) }
-    var profile by remember { mutableStateOf(store.profile()) }
-    var favorites by remember { mutableStateOf(store.favoritesFor(store.profile())) }
-    var recents by remember { mutableStateOf(store.recentsFor(store.profile())) }
+    val initialProfile = remember { store.profile() }
+    var profile by remember { mutableStateOf(initialProfile) }
+    var favorites by remember { mutableStateOf(store.favoritesFor(initialProfile)) }
+    var recents by remember { mutableStateOf(store.recentsFor(initialProfile)) }
     var hiddenIds by remember { mutableStateOf(store.hiddenIds()) }
     var favoriteOrder by remember { mutableStateOf(store.favoriteOrder()) }
     var savedPlaylistsState by remember { mutableStateOf(store.savedPlaylists()) }
@@ -256,6 +268,7 @@ private fun GaneshLiveTvApp(
     var pinMode by remember { mutableStateOf("enter") }
     var pinText by remember { mutableStateOf("") }
     var pinMsg by remember { mutableStateOf("") }
+    var pinBusy by remember { mutableStateOf(false) }
     var enhanceEnabled by remember { mutableStateOf(store.enhanceEnabled()) }
     var perfModeState by remember { mutableStateOf(store.perfMode()) }
     var bgAudioState by remember { mutableStateOf(store.bgAudioEnabled()) }
@@ -295,14 +308,10 @@ private fun GaneshLiveTvApp(
             context,
             store,
             onHealthy = { id ->
-                store.markHealthy(id)
-                healthyIds = store.healthyIds()
-                brokenIds = store.brokenIds()
+                store.markHealthy(id)?.let { (h, b) -> healthyIds = h; brokenIds = b }
             },
             onBroken = { id ->
-                store.markBroken(id)
-                healthyIds = store.healthyIds()
-                brokenIds = store.brokenIds()
+                store.markBroken(id)?.let { (h, b) -> healthyIds = h; brokenIds = b }
             },
             onEnhanceDropped = { enhanceEnabled = false },
         )
@@ -314,7 +323,14 @@ private fun GaneshLiveTvApp(
         PlaybackBridge.holder = holder
         PlaybackBridge.store = store
     }
+    var profileEffectRan by remember { mutableStateOf(false) }
     LaunchedEffect(profile) {
+        // First run duplicates the initial state loaded above; only refresh
+        // on an actual profile switch (applyProfile changes `profile`).
+        if (!profileEffectRan) {
+            profileEffectRan = true
+            return@LaunchedEffect
+        }
         favorites = store.favoritesFor(profile)
         recents = store.recentsFor(profile)
     }
@@ -352,8 +368,7 @@ private fun GaneshLiveTvApp(
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
-    suspend fun adoptPlaylist(text: String, label: String, persist: Boolean) {
-        val parsed = M3uParser.parse(text)
+    suspend fun adoptParsedPlaylist(parsed: List<Channel>, text: String, label: String, persist: Boolean) {
         if (parsed.isEmpty()) {
             throw IllegalArgumentException("No channels found in that playlist.")
         }
@@ -383,6 +398,13 @@ private fun GaneshLiveTvApp(
             selectedGroup = GROUP_ALL
         }
         toast("$label: ${parsed.size} channels loaded")
+    }
+
+    suspend fun adoptPlaylist(text: String, label: String, persist: Boolean) {
+        // Parse off the main thread (callers run in Main scope; a multi-MB
+        // playlist parse used to freeze the UI — twice, in loadFromUri).
+        val parsed = withContext(Dispatchers.Default) { M3uParser.parse(text) }
+        adoptParsedPlaylist(parsed, text, label, persist)
     }
 
     suspend fun loadBuiltIn() {
@@ -447,7 +469,10 @@ private fun GaneshLiveTvApp(
     ): String? {
         loading = true
         return try {
-            val text = withContext(Dispatchers.IO) {
+            // Fetch AND parse in one IO block: parsed exactly once here and
+            // handed to adoptParsedPlaylist (was parsed on Main, then again
+            // inside adoptPlaylist).
+            val (text, parsed) = withContext(Dispatchers.IO) {
                 val raw = if (uri.scheme == "http" || uri.scheme == "https") {
                     fetchUrlText(uri.toString())
                         ?: throw IllegalArgumentException("Couldn't download that playlist URL.")
@@ -469,10 +494,9 @@ private fun GaneshLiveTvApp(
                     } ?: throw IllegalArgumentException("Couldn't open that file.")
                     bytes.toString(Charsets.UTF_8)
                 }
-                raw
+                raw to M3uParser.parse(raw)
             }
             // A single stream URL opened with the app becomes a one-channel playlist.
-            val parsed = M3uParser.parse(text)
             if (parsed.isEmpty()) {
                 val looksLikeStream = uri.toString().contains(".m3u8", ignoreCase = true)
                 if (looksLikeStream) {
@@ -497,7 +521,7 @@ private fun GaneshLiveTvApp(
             // at this exported activity) load for this session only: they
             // must not silently overwrite + persistently replace the user's
             // saved playlist. In-app picks (file/URL/library) still persist.
-            adoptPlaylist(text, "Playlist", persist = !external)
+            adoptParsedPlaylist(parsed, text, "Playlist", persist = !external)
             sessionPlaylistText = text
             if (libraryKind != null) {
                 registerLoadedPlaylist(libraryKind, libraryName ?: "Playlist", uri.toString(), text, parsed.size)
@@ -515,7 +539,7 @@ private fun GaneshLiveTvApp(
     }
 
     LaunchedEffect(Unit) {
-        Accent = AccentPacks.firstOrNull { it.first == accentName }?.second ?: Accent
+        // Accent is applied pre-composition in onCreate (see MainActivity).
         loadBuiltIn()
     }
 
@@ -523,10 +547,13 @@ private fun GaneshLiveTvApp(
     // first navigation/playback on slow boxes isn't fighting the parser.
     LaunchedEffect(channels) {
         if (channels.isEmpty()) return@LaunchedEffect
-        val cached = withContext(Dispatchers.IO) { Epg.loadCached(context) }
+        // Peek once and hand the parsed entry to load(): the cache TSV was
+        // previously read and parsed twice per launch/playlist change.
+        val entry = withContext(Dispatchers.IO) { Epg.peekCache(context) }
+        val cached = entry?.third ?: emptyMap()
         if (cached.isNotEmpty()) epg = cached
         if (isTv) delay(20_000)
-        val loaded = withContext(Dispatchers.IO) { Epg.load(context, channels) }
+        val loaded = withContext(Dispatchers.IO) { Epg.load(context, channels, entry) }
         if (loaded.isNotEmpty()) epg = loaded
     }
 
@@ -552,10 +579,8 @@ private fun GaneshLiveTvApp(
         miniChannel = null
         playQueue = queue.ifEmpty { visibleChannels }
         playing = channel
-        recents = store.pushRecentFor(channel.id, profile)
-        store.pushHistory(channel.id)
+        recents = store.recordPlay(channel.id, profile)
         historyTick++
-        store.setLastChannelId(channel.id)
     }
 
     // Voice/TV search: spoken or searched channel name opens that channel.
@@ -598,19 +623,38 @@ private fun GaneshLiveTvApp(
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         if (!notifGranted) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        val already = store.alertedKeys()
-        val fresh = mutableListOf<String>()
-        for (ch in channels) {
-            for (prog in epg[ch.id].orEmpty()) {
-                if (prog.startMs <= now + 5 * 60_000L) continue
-                val hit = kws.firstOrNull { prog.title.contains(it, ignoreCase = true) } ?: continue
-                val key = "${ch.id}|${prog.startMs}|$hit"
-                if (key in already || key in fresh) continue
-                if (ReminderScheduler.schedule(context, ch.id, ch.name, prog.title, prog.startMs)) {
-                    fresh += key
+        // Scan + alarm IPC off the main thread (was: full EPG scan with a
+        // prefs write + AlarmManager call per hit on Main — a broad keyword
+        // freeze). Capped at the nearest 25 future programmes per keyword.
+        val fresh = withContext(Dispatchers.Default) {
+            data class Hit(val ch: Channel, val prog: Programme, val kw: String, val key: String)
+            val now = System.currentTimeMillis()
+            val already = store.alertedKeys()
+            val hits = mutableListOf<Hit>()
+            for (ch in channels) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                for (prog in epg[ch.id].orEmpty()) {
+                    if (prog.startMs <= now + 5 * 60_000L) continue
+                    val hit = kws.firstOrNull { prog.title.contains(it, ignoreCase = true) } ?: continue
+                    val key = "${ch.id}|${prog.startMs}|$hit"
+                    if (key in already) continue
+                    hits += Hit(ch, prog, hit, key)
                 }
             }
+            val capped = hits.distinctBy { it.key }
+                .groupBy { it.kw }.values
+                .flatMap { l -> l.sortedBy { it.prog.startMs }.take(MAX_KEYWORD_ALERTS_PER_KEYWORD) }
+            ReminderScheduler.rememberNames(
+                context,
+                capped.map { it.ch.id to it.ch.name }.distinct(),
+            )
+            val scheduled = mutableListOf<String>()
+            for (h in capped.sortedBy { it.prog.startMs }) {
+                if (ReminderScheduler.scheduleAlarm(context, h.ch.id, h.ch.name, h.prog.title, h.prog.startMs)) {
+                    scheduled += h.key
+                }
+            }
+            scheduled
         }
         if (fresh.isNotEmpty()) store.markAlerted(fresh)
     }
@@ -618,8 +662,9 @@ private fun GaneshLiveTvApp(
 
     fun refreshFavoritesWidget() {
         val ordered = (favoriteOrder + favorites.toList()).distinct()
+        val orderIndex = ordered.withIndex().associate { (i, id) -> id to i }
         val names = channels.filter { it.id in favorites }
-            .sortedBy { ordered.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+            .sortedBy { orderIndex[it.id] ?: Int.MAX_VALUE }
             .take(6).map { it.name }
         store.setWidgetNames(names)
         try {
@@ -983,8 +1028,11 @@ private fun GaneshLiveTvApp(
         ) selectedGroup else GROUP_ALL
         val base = when (effectiveGroup) {
             GROUP_ALL -> visibleChannels
-            GROUP_FAVORITES -> visibleChannels.filter { it.id in favorites }
-                .sortedBy { favoriteOrder.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+            GROUP_FAVORITES -> {
+                val orderIndex = favoriteOrder.withIndex().associate { (i, id) -> id to i }
+                visibleChannels.filter { it.id in favorites }
+                    .sortedBy { orderIndex[it.id] ?: Int.MAX_VALUE }
+            }
             GROUP_RECENT -> recents.mapNotNull { byId[it] }
             else -> visibleChannels.filter { it.group == effectiveGroup }
         }
@@ -1120,7 +1168,7 @@ private fun GaneshLiveTvApp(
             }
         }
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showPinDialog = false },
+            onDismissRequest = { if (!pinBusy) showPinDialog = false },
             title = {
                 Text(
                     when (pinMode) {
@@ -1159,43 +1207,58 @@ private fun GaneshLiveTvApp(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (pinMode == "set") {
-                        if (pinText.length >= 4) {
-                            store.setPin(pinText)
-                            pinText = ""
-                            pinMsg = ""
-                            showPinDialog = false
-                            toast("Profile PIN set")
-                        } else {
-                            pinMsg = "PIN must be at least 4 digits"
-                            pinText = ""
+                TextButton(
+                    enabled = !pinBusy,
+                    onClick = {
+                        if (pinBusy) return@TextButton
+                        // PBKDF2 (310k iterations) + synchronous commit() must
+                        // not run on the main thread; keep the exact semantics
+                        // (including lockout accounting) on Dispatchers.Default.
+                        scope.launch {
+                            pinBusy = true
+                            try {
+                                if (pinMode == "set") {
+                                    if (pinText.length >= 4) {
+                                        val pin = pinText
+                                        withContext(Dispatchers.Default) { store.setPin(pin) }
+                                        pinText = ""
+                                        pinMsg = ""
+                                        showPinDialog = false
+                                        toast("Profile PIN set")
+                                    } else {
+                                        pinMsg = "PIN must be at least 4 digits"
+                                        pinText = ""
+                                    }
+                                } else if (store.pinLockRemainingMs() > 0L) {
+                                    val secs = (store.pinLockRemainingMs() / 1000) + 1
+                                    pinMsg = "Too many wrong tries — wait ${secs}s"
+                                    pinText = ""
+                                } else if (withContext(Dispatchers.Default) { store.checkPin(pinText) }) {
+                                    pinText = ""
+                                    pinMsg = ""
+                                    if (pinMode == "verify") {
+                                        pinMode = "set"
+                                    } else {
+                                        showPinDialog = false
+                                        applyProfile("main")
+                                    }
+                                } else {
+                                    pinMsg = if (store.pinLockRemainingMs() > 0L) {
+                                        "Too many wrong tries — wait 30s"
+                                    } else {
+                                        "Wrong PIN — try again"
+                                    }
+                                    pinText = ""
+                                }
+                            } finally {
+                                pinBusy = false
+                            }
                         }
-                    } else if (store.pinLockRemainingMs() > 0L) {
-                        val secs = (store.pinLockRemainingMs() / 1000) + 1
-                        pinMsg = "Too many wrong tries — wait ${secs}s"
-                        pinText = ""
-                    } else if (store.checkPin(pinText)) {
-                        pinText = ""
-                        pinMsg = ""
-                        if (pinMode == "verify") {
-                            pinMode = "set"
-                        } else {
-                            showPinDialog = false
-                            applyProfile("main")
-                        }
-                    } else {
-                        pinMsg = if (store.pinLockRemainingMs() > 0L) {
-                            "Too many wrong tries — wait 30s"
-                        } else {
-                            "Wrong PIN — try again"
-                        }
-                        pinText = ""
-                    }
-                }) { Text("OK") }
+                    },
+                ) { Text(if (pinBusy) "…" else "OK") }
             },
             dismissButton = {
-                TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+                TextButton(enabled = !pinBusy, onClick = { showPinDialog = false }) { Text("Cancel") }
             },
         )
     }
@@ -1253,9 +1316,20 @@ private fun GaneshLiveTvApp(
     }
 
     if (showSettings) {
-        val recordingsNow = remember(showSettings, Recorder.isRecording, recordingsTick) { Recorder.listRecordings(context) }
-        val historyResolved = remember(channels, historyTick) {
-            store.history().mapNotNull { (ts, id) -> channels.firstOrNull { it.id == id }?.let { ts to it } }
+        // Disk IO + the history join off the main thread (was: listFiles/stat
+        // and an O(HxN) scan inside composition when Settings opened).
+        val recordingsNow by produceState<List<File>>(
+            emptyList(), showSettings, Recorder.isRecording, recordingsTick,
+        ) {
+            value = withContext(Dispatchers.IO) { Recorder.listRecordings(context) }
+        }
+        val historyResolved by produceState<List<Pair<Long, Channel>>>(
+            emptyList(), channels, historyTick,
+        ) {
+            value = withContext(Dispatchers.IO) {
+                val byId = channels.associateBy { it.id }
+                store.history().mapNotNull { (ts, id) -> byId[id]?.let { ts to it } }
+            }
         }
         SettingsScreen(
             // Kids: Settings' channel lists (current-file browser, history)
@@ -1376,9 +1450,10 @@ private fun GaneshLiveTvApp(
             favorites = favorites,
             onPlay = { ch ->
                 showMultiView = false
+                holder.resumeFromBackground()
                 play(ch, visibleChannels)
             },
-            onBack = { showMultiView = false; holder.setMuted(false) },
+            onBack = { showMultiView = false; holder.resumeFromBackground(); holder.setMuted(false) },
         )
         return
     }
@@ -1428,7 +1503,7 @@ private fun GaneshLiveTvApp(
                 onOpenGuide = { holder.setMuted(true); showGuide = true },
                 onOpenTheme = { showThemeDialog = true },
                 onOpenSettings = { holder.setMuted(true); showSettings = true },
-                onOpenMultiView = { holder.setMuted(true); showMultiView = true },
+                onOpenMultiView = { holder.setMuted(true); holder.pauseForBackground(); showMultiView = true },
                 onToggleFavorite = { toggleFavorite(it) },
                 previewId = homePreviewId,
                 onPreviewIdChange = { homePreviewId = it },
@@ -1481,7 +1556,7 @@ private fun GaneshLiveTvApp(
                     onOpenGuide = { holder.setMuted(true); showGuide = true },
                     onOpenTheme = { showThemeDialog = true },
                     onOpenSettings = { holder.setMuted(true); showSettings = true },
-                    onOpenMultiView = { holder.setMuted(true); showMultiView = true },
+                    onOpenMultiView = { holder.setMuted(true); holder.pauseForBackground(); showMultiView = true },
                     previewId = homePreviewId,
                     onPreviewIdChange = { homePreviewId = it },
                     listState = homeListState,
