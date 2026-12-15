@@ -309,7 +309,9 @@ class Store(context: Context) {
         private const val KEY_RESUME = "resume_enabled"
         private const val KEY_WELCOMED = "welcomed"
         private const val KEY_PERF = "perf_mode"
-        private const val KEY_BG_AUDIO = "bg_audio"
+        // v2 key: an earlier backup import may have persisted bg_audio=true;
+        // the renamed key resets the preference to the new OFF default.
+        private const val KEY_BG_AUDIO = "bg_audio_v2"
         private const val KEY_SAVED_PLAYLISTS = "saved_playlists_v2"
         private const val KEY_ACTIVE_LIBRARY = "active_library_id"
         private const val KEY_HISTORY = "watch_history"
